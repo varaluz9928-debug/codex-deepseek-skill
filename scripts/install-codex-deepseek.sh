@@ -7,6 +7,7 @@ set -o pipefail
 
 PROVIDER=""
 MODEL=""
+EXPECTED_SHA256=""
 UPDATE_CHECK="false"
 WEB_SEARCH="false"
 FULL_ACCESS="0"
@@ -32,6 +33,7 @@ usage() {
   --provider ark|deepseek     默认通道（不指定时弹出原生选择框）
   --model <模型名>            默认模型（ark 默认 deepseek-v4-1-flash-261214；
                               deepseek 可选 deepseek-flash / deepseek-v4-pro）
+  --expected-sha256 <SHA256>  可选：指定独立来源的官方 DMG SHA256 进行强比对
   --skip-desktop              跳过 Codex 桌面端（Codex.app）下载与安装
   --no-launch                 安装完成后不自动打开 Codex 桌面端
   --enable-update-check       开启启动检查更新（默认关闭）
@@ -50,12 +52,37 @@ die()  { printf '%s\n' "[codex-setup][错误] $*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
 can_gui() { [ "$(uname -s)" = "Darwin" ] && have osascript && [ -z "${SSH_CONNECTION:-}" ]; }
 
+get_remote_size() {
+  curl -fsSIL --max-time 20 "$1" 2>/dev/null | tr -d '\r' | awk 'tolower($1)=="content-length:" {val=$2} END {print val+0}'
+}
+
+download_resumable() {
+  local url="$1" out="$2" exp_bytes="${3:-0}" attempt=1 actual=0
+  while [ "$attempt" -le 4 ]; do
+    log "断点续传下载（第 ${attempt}/4 次）: $url"
+    if curl -fL --retry 5 --retry-delay 3 -C - --connect-timeout 20 -o "$out" "$url"; then
+      actual="$(wc -c < "$out" | tr -d ' ')"
+      if [ "$exp_bytes" -le 0 ] || [ "$actual" -eq "$exp_bytes" ]; then
+        return 0
+      fi
+      warn "文件字节数不完整（期望 ${exp_bytes}，实际 ${actual}），准备续传重试..."
+    else
+      warn "下载中断，准备续传重试..."
+    fi
+    attempt=$((attempt + 1))
+    sleep 3
+  done
+  return 1
+}
+
 while [ $# -gt 0 ]; do
   case "$1" in
     --provider) [ $# -ge 2 ] || die "--provider 需要参数"; PROVIDER="$2"; shift 2 ;;
     --provider=*) PROVIDER="${1#*=}"; shift ;;
     --model) [ $# -ge 2 ] || die "--model 需要参数"; MODEL="$2"; shift 2 ;;
     --model=*) MODEL="${1#*=}"; shift ;;
+    --expected-sha256) [ $# -ge 2 ] || die "--expected-sha256 需要参数"; EXPECTED_SHA256="$2"; shift 2 ;;
+    --expected-sha256=*) EXPECTED_SHA256="${1#*=}"; shift ;;
     --skip-desktop) SKIP_DESKTOP="1"; shift ;;
     --no-launch) NO_LAUNCH="1"; shift ;;
     --enable-update-check) UPDATE_CHECK="true"; shift ;;
@@ -126,14 +153,14 @@ refresh_path() {
 refresh_path
 
 install_node_pkg() {
-  local ver file url tmp
+  local ver file url tmp exp_len
   ver="$(curl -fsSL "$NODE_MIRROR/index.json" 2>/dev/null | tr '{' '\n' | grep '"lts":"' | head -n1 | sed 's/.*"version":"\([^"]*\)".*/\1/')"
   [ -n "$ver" ] || { warn "无法从 $NODE_MIRROR 获取 LTS 版本号"; return 1; }
   file="node-${ver}.pkg"
   url="$NODE_MIRROR/${ver}/${file}"
   tmp="$(mktemp -d)"
-  log "从国内镜像下载 Node.js LTS: $url"
-  curl -fL --retry 3 -o "$tmp/$file" "$url" || { rm -rf "$tmp"; return 1; }
+  exp_len="$(get_remote_size "$url")"
+  download_resumable "$url" "$tmp/$file" "$exp_len" || { rm -rf "$tmp"; return 1; }
   log "安装 $file（系统将请求管理员权限）"
   if have sudo && [ -t 0 ]; then
     sudo installer -pkg "$tmp/$file" -target / || { rm -rf "$tmp"; return 1; }
@@ -183,7 +210,7 @@ hash -r 2>/dev/null || true
 have codex || die "未找到 codex 命令，请重开终端检查 PATH"
 log "Codex CLI 版本: $(codex --version 2>/dev/null)"
 
-# ---------- 4. 从国内镜像下载、校验并安装 Codex 桌面端 ----------
+# ---------- 4. 从国内镜像下载、强校验并安装 Codex 桌面端 ----------
 log "步骤 4/8：检测并安装 Codex 桌面端（/Applications/Codex.app）"
 if [ "$SKIP_DESKTOP" = "1" ]; then
   log "按参数跳过 Codex 桌面端安装"
@@ -195,37 +222,52 @@ elif [ "$OS_NAME" = "Darwin" ]; then
   DMG_URL="$DESKTOP_BASE/$DMG_SLUG"
   TMP_DIR="$(mktemp -d)"
   DMG_FILE="$TMP_DIR/Codex-${DMG_SLUG}.dmg"
-  log "正在从国内镜像下载 Codex 桌面端 ($DMG_SLUG): $DMG_URL"
-  if curl -fL --retry 3 -o "$DMG_FILE" "$DMG_URL"; then
-    ACTUAL_SHA="$(shasum -a 256 "$DMG_FILE" | awk '{print $1}')"
-    CHECKSUMS="$(curl -fsSL "$DESKTOP_BASE/checksums" 2>/dev/null || true)"
-    if [ -n "$CHECKSUMS" ]; then
-      if printf '%s\n' "$CHECKSUMS" | grep -iq "$ACTUAL_SHA"; then
-        log "Codex 桌面端 SHA256 校验通过: ${ACTUAL_SHA:0:16}..."
+  EXP_BYTES="$(get_remote_size "$DMG_URL")"
+  if download_resumable "$DMG_URL" "$DMG_FILE" "$EXP_BYTES"; then
+    ACTUAL_SHA="$(shasum -a 256 "$DMG_FILE" | awk '{print $1}' | tr '[:upper:]' '[:lower:]')"
+    VERIFIED="0"
+    if [ -n "$EXPECTED_SHA256" ]; then
+      EXP_LOWER="$(printf '%s' "$EXPECTED_SHA256" | tr '[:upper:]' '[:lower:]')"
+      if [ "$ACTUAL_SHA" = "$EXP_LOWER" ]; then
+        log "Codex 桌面端 SHA256 已通过用户独立哈希校验: ${ACTUAL_SHA:0:16}..."
+        VERIFIED="1"
       else
-        warn "未在 checksums 中匹配到当前文件 SHA256 (${ACTUAL_SHA:0:16}...)，镜像可能刚同步新版本，继续前请留意官方哈希"
+        warn "SHA256 与用户指定独立哈希不匹配（期望: $EXP_LOWER，实际: $ACTUAL_SHA），已硬中止安装"
+      fi
+    else
+      CHECKSUMS="$(curl -fsSL --max-time 20 "$DESKTOP_BASE/checksums" 2>/dev/null || true)"
+      if [ -z "$CHECKSUMS" ] || ! printf '%s\n' "$CHECKSUMS" | grep -Eq '[a-fA-F0-9]{64}'; then
+        warn "无法获取校验清单，出于安全考虑已中止桌面端安装（当前文件 SHA256: $ACTUAL_SHA）"
+      elif ! printf '%s\n' "$CHECKSUMS" | grep -iq "$ACTUAL_SHA"; then
+        warn "SHA256 校验失败（实际: $ACTUAL_SHA），文件可能被截断或镜像未同步完成，已硬中止安装并清理临时文件"
+      else
+        log "Codex 桌面端大小与 SHA256 校验通过: ${ACTUAL_SHA:0:16}..."
+        VERIFIED="1"
       fi
     fi
-    MNT_DIR="$TMP_DIR/mnt"
-    mkdir -p "$MNT_DIR"
-    if hdiutil attach "$DMG_FILE" -nobrowse -quiet -mountpoint "$MNT_DIR"; then
-      APP_SRC="$(find "$MNT_DIR" -maxdepth 2 -name "*.app" | head -n1)"
-      if [ -n "$APP_SRC" ]; then
-        rm -rf "/Applications/Codex.app" 2>/dev/null || true
-        if cp -R "$APP_SRC" "/Applications/Codex.app" 2>/dev/null; then
-          log "Codex 桌面端已安装到 /Applications/Codex.app"
+
+    if [ "$VERIFIED" = "1" ]; then
+      MNT_DIR="$TMP_DIR/mnt"
+      mkdir -p "$MNT_DIR"
+      if hdiutil attach "$DMG_FILE" -nobrowse -quiet -mountpoint "$MNT_DIR"; then
+        APP_SRC="$(find "$MNT_DIR" -maxdepth 2 -name "*.app" | head -n1)"
+        if [ -n "$APP_SRC" ]; then
+          rm -rf "/Applications/Codex.app" 2>/dev/null || true
+          if cp -R "$APP_SRC" "/Applications/Codex.app" 2>/dev/null; then
+            log "Codex 桌面端已安装到 /Applications/Codex.app"
+          else
+            osascript -e "do shell script \"rm -rf '/Applications/Codex.app' && cp -R '$APP_SRC' '/Applications/Codex.app'\" with administrator privileges" && log "Codex 桌面端已安装到 /Applications/Codex.app"
+          fi
         else
-          osascript -e "do shell script \"rm -rf '/Applications/Codex.app' && cp -R '$APP_SRC' '/Applications/Codex.app'\" with administrator privileges" && log "Codex 桌面端已安装到 /Applications/Codex.app"
+          warn "挂载的 DMG 中未找到 .app 应用包"
         fi
+        hdiutil detach "$MNT_DIR" -quiet || true
       else
-        warn "挂载的 DMG 中未找到 .app 应用包"
+        warn "挂载 DMG 失败，可手动打开 $DMG_URL 下载安装"
       fi
-      hdiutil detach "$MNT_DIR" -quiet || true
-    else
-      warn "挂载 DMG 失败，可手动打开 $DMG_URL 下载安装"
     fi
   else
-    warn "国内镜像下载失败，可手动打开 $DMG_URL 下载安装"
+    warn "国内镜像下载未完成，可手动打开 $DMG_URL 下载并核对 SHA256 后安装"
   fi
   rm -rf "$TMP_DIR"
 fi
@@ -366,26 +408,43 @@ fi
 
 [ -f "$ENV_FILE" ] && . "$ENV_FILE"
 
-# ---------- 7. 严格配置校验与连通验收 ----------
+# ---------- 7. 严格配置校验与防卡死连通验收 ----------
 log "步骤 7/8：执行 codex --strict-config doctor 与连通验收"
 codex --strict-config doctor || warn "doctor 存在警告项（如未填 Key 请重跑脚本填写）"
 
 if [ "$SKIP_EXEC_TEST" = "0" ]; then
   TEST_DIR="$(mktemp -d)"
-  if codex exec --strict-config --skip-git-repo-check --ephemeral -s read-only -c approval_policy=never -C "$TEST_DIR" "请只回复两个字：成功" < /dev/null; then
+  (
+    codex exec --strict-config --skip-git-repo-check --ephemeral -s read-only -c approval_policy=never -C "$TEST_DIR" "请只回复两个字：成功" < /dev/null
+  ) &
+  EXEC_PID=$!
+  (
+    sleep 120
+    kill -TERM "$EXEC_PID" 2>/dev/null || true
+  ) &
+  WATCH_PID=$!
+  if wait "$EXEC_PID" 2>/dev/null; then
+    kill "$WATCH_PID" 2>/dev/null || true
     log "codex exec 连通验收通过！"
   else
-    warn "codex exec 验收未通过，请确认 $ENV_VAR 有效且网络通畅"
+    kill "$WATCH_PID" 2>/dev/null || true
+    warn "codex exec 验收未通过或超过 120 秒超时，请确认 $ENV_VAR 有效且网络通畅"
   fi
   rm -rf "$TEST_DIR"
 fi
 
-# ---------- 8. 自动打开 Codex 桌面端 ----------
+# ---------- 8. 自动打开 Codex 桌面端并核验进程 ----------
 log "步骤 8/8：收尾并启动 Codex 桌面端"
 if [ "$NO_LAUNCH" = "0" ] && [ -d "/Applications/Codex.app" ] && can_gui; then
   osascript -e 'tell application "Codex" to quit' >/dev/null 2>&1 || true
   sleep 1
-  open -a "/Applications/Codex.app" && log "已启动 Codex 桌面端（已加载最新 API Key，免海外登录）"
+  open -a "/Applications/Codex.app" 2>/dev/null || true
+  sleep 2
+  if pgrep -fi "Codex" >/dev/null 2>&1; then
+    log "已启动 Codex 桌面端（已加载最新 API Key，免海外登录）"
+  else
+    warn "Codex 桌面端已安装到 /Applications/Codex.app，请手动从「应用程序」中打开"
+  fi
 fi
 
 log "全部完成！默认通道: $PROVIDER_CN ($MODEL)，配置文件: $CONFIG"
