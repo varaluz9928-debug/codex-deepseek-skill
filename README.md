@@ -2,11 +2,13 @@
 
 一个可直接导入 **WorkBuddy / Codex / Claude Code / Cursor** 的标准 Agent Skill：在国内网络环境下，一步完成 **Codex CLI + Codex 桌面端**安装、火山方舟 / DeepSeek 双通道配置，并通过**系统原生密文弹窗**安全填写 API Key（密钥全程不进聊天框，重启电脑桌面端也不掉 Key）。
 
+仓库地址：https://github.com/varaluz9928-debug/codex-deepseek-skill
+
 ## 给 WorkBuddy 的一句话用法
 
-把本仓库链接发给 WorkBuddy，直接说：
+把下面这句话直接发给 WorkBuddy：
 
-> 请读取这个 GitHub 仓库里的 `SKILL.md`，帮我一键安装 Codex CLI 和 Codex 桌面端，并弹出输入框让我自己填写 API Key。
+> 请读取 https://github.com/varaluz9928-debug/codex-deepseek-skill 里的 `SKILL.md`，帮我一键安装 Codex CLI 和 Codex 桌面端，并弹出输入框让我自己填写 API Key。
 
 全程只需要你做两件事：
 1. 系统询问安装/运行确认时点一次「允许」；
