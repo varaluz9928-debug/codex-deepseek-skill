@@ -10,6 +10,7 @@ param(
     [string]$ExpectedSha256 = '',
     [switch]$SkipDesktop,
     [switch]$NoLaunch,
+    [switch]$NoDesktopShortcut,
     [switch]$EnableUpdateCheck,
     [switch]$EnableStandaloneWebSearch,
     [switch]$FullAccess,
@@ -39,6 +40,7 @@ if ($Help) {
   -ExpectedSha256 <SHA256>    可选：指定独立来源的官方 MSIX SHA256 进行强比对
   -SkipDesktop                跳过 Codex 桌面端 (.msix) 下载与安装
   -NoLaunch                   安装完成后不自动拉起 Codex 桌面端
+  -NoDesktopShortcut          不在桌面创建「启动 Codex CLI」快捷启动工具
   -FullAccess                 开启全电脑权限（danger-full-access / never，仅限受信任本人设备）
   -SkipExecTest               跳过 codex exec 验收
   -SkipKey                    跳过 API Key 弹窗
@@ -409,8 +411,36 @@ if (-not $SkipExecTest) {
     }
 }
 
-# ---------- 8. 自动打开 Codex 桌面端并核验进程 ----------
-Write-Log '步骤 8/8：收尾'
+# ---------- 8. 创建桌面 Codex CLI 启动工具并打开 Codex 桌面端 ----------
+Write-Log '步骤 8/8：创建桌面 CLI 启动工具并收尾'
+if (-not $NoDesktopShortcut) {
+    try {
+        $desktopDir = [Environment]::GetFolderPath('Desktop')
+        if ($desktopDir -and (Test-Path $desktopDir)) {
+            $launcherPath = Join-Path $desktopDir '启动 Codex CLI.cmd'
+            $launcherBody = @"
+@echo off
+chcp 65001 >nul
+title Codex CLI
+set "PATH=%APPDATA%\npm;%PATH%"
+cd /d "%USERPROFILE%"
+echo ========================================
+echo   Codex CLI 已就绪（按 Ctrl+C 可退出）
+echo ========================================
+call codex
+if errorlevel 1 (
+  echo.
+  echo [提示] Codex CLI 已退出，请检查上方输出。
+  pause
+)
+"@
+            [System.IO.File]::WriteAllText($launcherPath, $launcherBody, (New-Object System.Text.UTF8Encoding($false)))
+            Write-Log "已在桌面创建 Codex CLI 启动工具: $launcherPath"
+        }
+    } catch {
+        Write-Warn2 "创建桌面 Codex CLI 启动工具失败: $($_.Exception.Message)"
+    }
+}
 if (-not $NoLaunch) {
     $app = $null
     try { $app = Get-AppxPackage -Name '*Codex*' -ErrorAction SilentlyContinue | Select-Object -First 1 } catch { }

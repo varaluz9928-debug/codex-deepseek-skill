@@ -12,7 +12,7 @@ description: 国内直连一步安装 Codex CLI 与 Codex 桌面端（断点续�
 3. 备份并写入**不含任何密钥**的双通道 `~/.codex/config.toml`（同时保留 `ark` 与 `deepseek` 两个 provider）。
 4. **弹出系统原生密文填 Key 对话框**（macOS `osascript` / Windows WinForms），让用户亲自粘贴 API Key，避免密钥出现在聊天记录中。
 5. 自动写入永久生效的环境变量（macOS 同步配置 `launchctl setenv` + 用户级 `LaunchAgent`；Windows 写入用户级环境变量）。
-6. 执行 `codex --strict-config doctor` 与防卡死 `codex exec`（关闭 stdin + 120s 超时）验收，并尝试启动 Codex 桌面端。
+6. 自动在桌面创建「**启动 Codex CLI**」双击启动工具（macOS 为 `启动 Codex CLI.command`，Windows 为 `启动 Codex CLI.cmd`），执行 `codex --strict-config doctor` 与防卡死 `codex exec`（关闭 stdin + 120s 超时）验收，并尝试启动 Codex 桌面端。
 
 ## 安全边界与安装前校验清单
 执行脚本前，Agent 与用户可按以下清单独立核对：
@@ -41,13 +41,13 @@ description: 国内直连一步安装 Codex CLI 与 Codex 桌面端（断点续�
 ```bash
 bash scripts/install-codex-deepseek.sh
 ```
-常用可选参数：`--provider ark|deepseek`、`--expected-sha256 <SHA256>`、`--skip-desktop`、`--full-access`、`--no-launch`。
+常用可选参数：`--provider ark|deepseek`、`--expected-sha256 <SHA256>`、`--skip-desktop`、`--full-access`、`--no-launch`、`--no-desktop-shortcut`。
 
 ### Windows（x64）
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\install-codex-deepseek.ps1
 ```
-常用可选参数：`-Provider ark|deepseek`、`-ExpectedSha256 <SHA256>`、`-SkipDesktop`、`-FullAccess`、`-NonInteractive`、`-NoLaunch`。
+常用可选参数：`-Provider ark|deepseek`、`-ExpectedSha256 <SHA256>`、`-SkipDesktop`、`-FullAccess`、`-NonInteractive`、`-NoLaunch`、`-NoDesktopShortcut`。
 
 > **桌面端启动说明**：在 Agent 自动化/后台会话中，Windows 可能隔离 GUI 启动（进程未驻留），脚本会自动检测并在必要时提示用户从「开始菜单」搜索 **Codex / ChatGPT** 手动打开。
 
@@ -61,7 +61,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install-codex-deepseek.ps1
   - 校验清单：`https://codexapp.agentsmirror.com/latest/checksums`
 
 ## 执行完成后向用户汇报
-1. Codex CLI 版本、Codex 桌面端安装与校验状态（若自动化会话未拉起窗口，提醒手动从开始菜单/应用程序打开）；
+1. Codex CLI 版本、桌面「启动 Codex CLI」启动工具路径，以及 Codex 桌面端安装与校验状态（若自动化会话未拉起窗口，提醒手动从开始菜单/应用程序打开）；
 2. 当前默认通道、模型、是否开启全电脑权限以及 `config.toml` 备份路径（不输出任何密钥）；
 3. `codex --strict-config doctor` 与 `codex exec` 验收结果；
 4. 若开启了全电脑权限且为 macOS，提醒在「完全磁盘访问权限」面板勾选 `Codex.app` 和终端后重启生效。

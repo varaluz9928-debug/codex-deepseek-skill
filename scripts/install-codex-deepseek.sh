@@ -15,6 +15,7 @@ SKIP_DESKTOP="0"
 SKIP_EXEC_TEST="0"
 SKIP_KEY="0"
 NO_LAUNCH="0"
+NO_DESKTOP_SHORTCUT="0"
 ASSUME_YES="0"
 
 MIRROR="https://registry.npmmirror.com"
@@ -36,6 +37,7 @@ usage() {
   --expected-sha256 <SHA256>  可选：指定独立来源的官方 DMG SHA256 进行强比对
   --skip-desktop              跳过 Codex 桌面端（Codex.app）下载与安装
   --no-launch                 安装完成后不自动打开 Codex 桌面端
+  --no-desktop-shortcut       不在桌面创建「启动 Codex CLI」快捷启动工具
   --enable-update-check       开启启动检查更新（默认关闭）
   --enable-web-search         开启独立联网搜索 standalone_web_search（默认关闭）
   --full-access               授权 Codex 全电脑权限（danger-full-access / never，仅限本人设备）
@@ -85,6 +87,7 @@ while [ $# -gt 0 ]; do
     --expected-sha256=*) EXPECTED_SHA256="${1#*=}"; shift ;;
     --skip-desktop) SKIP_DESKTOP="1"; shift ;;
     --no-launch) NO_LAUNCH="1"; shift ;;
+    --no-desktop-shortcut) NO_DESKTOP_SHORTCUT="1"; shift ;;
     --enable-update-check) UPDATE_CHECK="true"; shift ;;
     --enable-web-search) WEB_SEARCH="true"; shift ;;
     --full-access) FULL_ACCESS="1"; shift ;;
@@ -433,8 +436,23 @@ if [ "$SKIP_EXEC_TEST" = "0" ]; then
   rm -rf "$TEST_DIR"
 fi
 
-# ---------- 8. 自动打开 Codex 桌面端并核验进程 ----------
-log "步骤 8/8：收尾并启动 Codex 桌面端"
+# ---------- 8. 创建桌面 Codex CLI 启动工具并启动 Codex 桌面端 ----------
+log "步骤 8/8：创建桌面 CLI 启动工具并收尾"
+if [ "$NO_DESKTOP_SHORTCUT" = "0" ] && [ -d "$HOME/Desktop" ]; then
+  LAUNCHER_FILE="$HOME/Desktop/启动 Codex CLI.command"
+  cat > "$LAUNCHER_FILE" <<'CMD'
+#!/usr/bin/env bash
+if [ -x /opt/homebrew/bin/brew ]; then eval "$(/opt/homebrew/bin/brew shellenv)"; fi
+if [ -x /usr/local/bin/brew ]; then eval "$(/usr/local/bin/brew shellenv)"; fi
+export PATH="$HOME/.npm-global/bin:/usr/local/bin:$PATH"
+[ -f "$HOME/.codex/env.sh" ] && . "$HOME/.codex/env.sh"
+cd "$HOME" || true
+printf '\n========================================\n  Codex CLI 已就绪（按 Ctrl+C 可退出）\n========================================\n\n'
+exec codex
+CMD
+  chmod +x "$LAUNCHER_FILE"
+  log "已在桌面创建 Codex CLI 启动工具: $LAUNCHER_FILE"
+fi
 if [ "$NO_LAUNCH" = "0" ] && [ -d "/Applications/Codex.app" ] && can_gui; then
   osascript -e 'tell application "Codex" to quit' >/dev/null 2>&1 || true
   sleep 1
