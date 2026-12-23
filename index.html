@@ -1,0 +1,526 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Codex CLI 一键安装与多 Key 管理生成器</title>
+<style>
+  :root{
+    --bg:#f6f4ef;--card:#ffffff;--ink:#1d1d1f;--muted:#636366;--line:#e5e0d5;
+    --accent:#0071e3;--accent-bg:#eef5ff;--ok:#16803c;--ok-bg:#e8f6ee;
+    --warn:#9a5b13;--warn-bg:#fef6e7;--danger:#c62828;--danger-bg:#fdecec;
+    --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei","Helvetica Neue",sans-serif;line-height:1.55;padding:24px 16px 64px}
+  .wrap{max-width:980px;margin:0 auto;display:grid;gap:18px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:22px 24px;box-shadow:0 8px 26px rgba(29,29,31,.04)}
+  .head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+  h1{margin:0;font-size:22px;font-weight:700;letter-spacing:-.2px}
+  h2{margin:0;font-size:16px;font-weight:700}
+  .sub{margin:4px 0 0;font-size:13.5px;color:var(--muted)}
+  .badge{display:inline-flex;align-items:center;gap:6px;padding:4px 11px;border-radius:999px;font-size:12px;font-weight:600;background:var(--ok-bg);color:var(--ok);border:1px solid rgba(22,128,60,.18)}
+  .os-switch{display:inline-flex;background:#f1ede5;padding:4px;border-radius:12px;gap:4px}
+  .os-btn{border:0;background:transparent;color:var(--muted);padding:8px 18px;border-radius:9px;font:inherit;font-size:13.5px;font-weight:600;cursor:pointer;transition:.15s}
+  .os-btn.active{background:#fff;color:var(--ink);box-shadow:0 2px 8px rgba(0,0,0,.08)}
+  .preset-bar{display:flex;gap:8px;flex-wrap:wrap;margin-top:14px}
+  .btn{border:1px solid #d8d2c5;background:#fff;color:var(--ink);border-radius:10px;padding:7px 14px;font:inherit;font-size:13px;font-weight:600;cursor:pointer;transition:.14s;display:inline-flex;align-items:center;gap:6px}
+  .btn:hover{background:#f7f4ed}
+  .btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+  .btn.primary:hover{background:#005bb5}
+  .btn.dark{background:var(--ink);border-color:var(--ink);color:#fff}
+  .btn.dark:hover{opacity:.9}
+  .btn.sm{padding:5px 10px;font-size:12px;border-radius:8px}
+  .btn.danger{color:var(--danger);border-color:#f2c6c6;background:#fff8f8}
+  .btn.danger:hover{background:var(--danger-bg)}
+  .profiles{display:grid;gap:12px;margin-top:14px}
+  .p-card{border:1.5px solid var(--line);border-radius:14px;padding:15px 16px;background:#fcfbf8;transition:.15s}
+  .p-card.active{border-color:var(--accent);background:#f5f9ff}
+  .p-top{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+  .p-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .tag{font-size:11.5px;font-weight:600;padding:2px 8px;border-radius:999px;background:#ece7dc;color:#4a4438}
+  .tag.active{background:var(--accent);color:#fff}
+  .tag.ready{background:var(--ok-bg);color:var(--ok)}
+  .tag.missing{background:var(--warn-bg);color:var(--warn)}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px}
+  .field{display:flex;flex-direction:column;gap:4px}
+  .field label{font-size:11.5px;font-weight:600;color:var(--muted)}
+  .field input,.field select{height:36px;border:1px solid #d9d3c6;border-radius:9px;padding:0 10px;font:inherit;font-size:13px;background:#fff;color:var(--ink)}
+  .field input:focus,.field select:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px rgba(0,113,227,.12)}
+  .key-wrap{display:flex;gap:6px}
+  .key-wrap input{flex:1;min-width:0;font-family:var(--mono);font-size:12.5px}
+  .opts{display:flex;gap:18px;flex-wrap:wrap;margin-top:14px;padding-top:14px;border-top:1px solid #eee9df}
+  .chk{display:inline-flex;align-items:center;gap:7px;font-size:13px;cursor:pointer;user-select:none}
+  .chk input{width:16px;height:16px;accent-color:var(--accent)}
+  .tabs{display:inline-flex;background:#f1ede5;padding:4px;border-radius:12px;gap:4px;flex-wrap:wrap}
+  .tab{border:0;background:transparent;color:var(--muted);padding:7px 14px;border-radius:9px;font:inherit;font-size:13px;font-weight:600;cursor:pointer}
+  .tab.active{background:#fff;color:var(--ink);box-shadow:0 2px 8px rgba(0,0,0,.07)}
+  .code-box{position:relative;margin-top:12px}
+  pre{margin:0;background:#1b1c1f;color:#f3f4f6;padding:16px 18px;border-radius:13px;overflow:auto;font-family:var(--mono);font-size:12.5px;line-height:1.6;white-space:pre-wrap;word-break:break-all;max-height:360px}
+  .notice{margin-top:10px;padding:10px 13px;border-radius:10px;font-size:12.5px;background:var(--warn-bg);color:var(--warn);border:1px solid #f0ddb8}
+  .notice.ok{background:var(--ok-bg);color:var(--ok);border-color:rgba(22,128,60,.2)}
+  .toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:rgba(29,29,31,.93);color:#fff;padding:10px 18px;border-radius:999px;font-size:13px;font-weight:600;opacity:0;pointer-events:none;transition:.2s;z-index:99}
+  .toast.show{opacity:1}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <div class="head">
+      <div>
+        <h1>Codex CLI 一键安装与多 Key 管理生成器</h1>
+        <p class="sub">纯 Codex CLI（不装桌面端）· 选好系统并填好 API Key，复制一条指令发给 Agent 一步装完并生成桌面一键启动图标。</p>
+      </div>
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+        <span class="badge">纯 CLI · 桌面一键启动 · 多 Key 切换</span>
+        <div class="os-switch" role="group" aria-label="选择操作系统">
+          <button type="button" class="os-btn" id="os-win" onclick="setOs('win')">Windows</button>
+          <button type="button" class="os-btn" id="os-mac" onclick="setOs('mac')">macOS</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="head">
+      <div>
+        <h2>1. 多 Key 通道管理与默认分配</h2>
+        <p class="sub">可同时保存多个 Key（如乐颂统一 Key、火山方舟、DeepSeek 官方、备用号），随时替换 Key 或切换默认启动通道。所有数据仅保存在本机浏览器。</p>
+      </div>
+      <button type="button" class="btn sm" onclick="resetDemo()">恢复默认槽位</button>
+    </div>
+
+    <div class="preset-bar">
+      <button type="button" class="btn sm" onclick="addPreset('lesong')">+ 添加 乐颂统一通道</button>
+      <button type="button" class="btn sm" onclick="addPreset('ark')">+ 添加 火山方舟 Ark</button>
+      <button type="button" class="btn sm" onclick="addPreset('deepseek')">+ 添加 DeepSeek 官方</button>
+      <button type="button" class="btn sm" onclick="addPreset('custom')">+ 添加 自定义兼容接口</button>
+    </div>
+
+    <div class="profiles" id="profiles-list"></div>
+
+    <div class="opts">
+      <label class="chk"><input type="checkbox" id="opt-per-launcher" onchange="saveAndRender()"> 为每个 Key 在桌面额外生成独立一键启动图标</label>
+      <label class="chk"><input type="checkbox" id="opt-full-access" onchange="saveAndRender()"> 开启全电脑权限（仅限本人设备）</label>
+      <label class="chk"><input type="checkbox" id="opt-skip-exec" onchange="saveAndRender()"> 跳过安装后的连通测试（更快完成）</label>
+      <label class="chk"><input type="checkbox" id="opt-no-key-in-prompt" onchange="saveAndRender()"> 密钥不进聊天框（改用本机系统弹窗填 Key）</label>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="head">
+      <div>
+        <h2>2. 复制指令发给 Agent（WorkBuddy / Codex / Claude Code / Cursor）</h2>
+        <p class="sub" id="mode-hint">首次安装选「全新一键安装」，后续换 Key、增删 Key 或切默认通道选「替换 Key / 重生桌面启动器」。</p>
+      </div>
+      <div class="tabs">
+        <button type="button" class="tab active" data-mode="install" onclick="setMode('install')">① 全新一键安装 + 配 Key</button>
+        <button type="button" class="tab" data-mode="update" onclick="setMode('update')">② 替换 Key / 切换并重生桌面启动</button>
+        <button type="button" class="tab" data-mode="terminal" onclick="setMode('terminal')">③ 本机终端直跑命令</button>
+      </div>
+    </div>
+
+    <div class="code-box">
+      <pre id="output-cmd"></pre>
+    </div>
+
+    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px">
+      <button type="button" class="btn primary" onclick="copyOutput()">一键复制上方指令</button>
+      <span id="summary-text" style="font-size:13px;color:var(--muted)"></span>
+    </div>
+
+    <div id="key-warning" class="notice" style="display:none"></div>
+    <div class="notice ok">
+      装完后用户只需直接双击桌面的 <strong id="launcher-name">「启动 Codex CLI.cmd」</strong> 即可立即使用；若配置了多个 Key，桌面还会自动生成 <strong id="switcher-name">「切换 Codex Key.cmd」</strong> 方便随时一键切换。
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const STORAGE_KEY = 'lesong_codex_cli_installer_v2';
+const REPO_URL = 'https://github.com/varaluz9928-debug/codex-deepseek-skill';
+const RAW_BASE = 'https://raw.githubusercontent.com/varaluz9928-debug/codex-deepseek-skill/main';
+
+const PRESETS = {
+  lesong: {
+    name: '乐颂统一通道',
+    provider: 'lesong',
+    baseUrl: 'https://lesong.blockenglish.cn/api/v1',
+    model: 'lesong-auto',
+    envKey: 'LESONG_API_KEY',
+    wireApi: 'responses',
+  },
+  ark: {
+    name: '火山方舟 Ark',
+    provider: 'ark',
+    baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+    model: 'deepseek-v4-1-flash-261214',
+    envKey: 'ARK_API_KEY',
+    wireApi: 'responses',
+  },
+  deepseek: {
+    name: 'DeepSeek 官方',
+    provider: 'deepseek',
+    baseUrl: 'https://api.deepseek.com/',
+    model: 'deepseek-flash',
+    envKey: 'DEEPSEEK_API_KEY',
+    wireApi: 'responses',
+  },
+  custom: {
+    name: '自定义兼容通道',
+    provider: 'custom',
+    baseUrl: 'https://your-api-host/v1',
+    model: 'deepseek-chat',
+    envKey: 'CUSTOM_CODEX_API_KEY',
+    wireApi: 'responses',
+  }
+};
+
+function detectOs() {
+  const ua = (navigator.platform || navigator.userAgent || '').toLowerCase();
+  return ua.includes('mac') ? 'mac' : 'win';
+}
+
+function defaultState() {
+  return {
+    os: detectOs(),
+    mode: 'install',
+    activeId: 'lesong',
+    perProfileLaunchers: true,
+    fullAccess: false,
+    skipExecTest: false,
+    noKeyInPrompt: false,
+    profiles: [
+      { id: 'lesong', ...PRESETS.lesong, apiKey: '' },
+      { id: 'ark', ...PRESETS.ark, apiKey: '' }
+    ]
+  };
+}
+
+let state = (() => {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && Array.isArray(parsed.profiles) && parsed.profiles.length) {
+        return { ...defaultState(), ...parsed };
+      }
+    }
+  } catch {}
+  return defaultState();
+})();
+
+const revealMap = {};
+
+function showToast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(window.__toastTimer);
+  window.__toastTimer = setTimeout(() => t.classList.remove('show'), 2200);
+}
+
+function sanitizeId(raw, fallback) {
+  const s = String(raw || '').trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
+  return s || fallback || 'custom';
+}
+
+function uniqueId(base) {
+  const used = new Set(state.profiles.map(p => p.id));
+  if (!used.has(base)) return base;
+  let n = 2;
+  while (used.has(base + '-' + n)) n++;
+  return base + '-' + n;
+}
+
+function uniqueEnvKey(base, id) {
+  const used = new Set(state.profiles.map(p => p.envKey));
+  if (!used.has(base)) return base;
+  const suffix = id.replace(/[^a-z0-9]/gi, '_').toUpperCase();
+  let cand = base + '_' + suffix;
+  let n = 2;
+  while (used.has(cand)) { cand = base + '_' + n; n++; }
+  return cand;
+}
+
+function addPreset(type) {
+  const base = PRESETS[type] || PRESETS.custom;
+  const id = uniqueId(base.provider);
+  const envKey = uniqueEnvKey(base.envKey, id);
+  const idx = state.profiles.filter(p => p.provider === base.provider).length + 1;
+  const name = idx > 1 ? (base.name + ' #' + idx) : base.name;
+  state.profiles.push({
+    id,
+    name,
+    provider: base.provider,
+    baseUrl: base.baseUrl,
+    model: base.model,
+    envKey,
+    wireApi: base.wireApi,
+    apiKey: ''
+  });
+  if (!state.activeId) state.activeId = id;
+  saveAndRender();
+}
+
+function removeProfile(id) {
+  if (state.profiles.length <= 1) {
+    showToast('至少保留一个通道槽位');
+    return;
+  }
+  state.profiles = state.profiles.filter(p => p.id !== id);
+  if (state.activeId === id) state.activeId = state.profiles[0].id;
+  saveAndRender();
+}
+
+function setActive(id) {
+  state.activeId = id;
+  saveAndRender();
+}
+
+function updateField(id, key, val) {
+  const p = state.profiles.find(x => x.id === id);
+  if (!p) return;
+  p[key] = val;
+  persist();
+  renderOutput();
+  updateStatusTags();
+}
+
+function toggleReveal(id) {
+  revealMap[id] = !revealMap[id];
+  renderProfiles();
+}
+
+function setOs(os) {
+  state.os = os;
+  saveAndRender();
+}
+
+function setMode(mode) {
+  state.mode = mode;
+  saveAndRender();
+}
+
+function resetDemo() {
+  if (!confirm('确认恢复默认槽位？（会清空当前页面填写的 Key）')) return;
+  state = defaultState();
+  saveAndRender();
+}
+
+function persist() {
+  state.perProfileLaunchers = document.getElementById('opt-per-launcher').checked;
+  state.fullAccess = document.getElementById('opt-full-access').checked;
+  state.skipExecTest = document.getElementById('opt-skip-exec').checked;
+  state.noKeyInPrompt = document.getElementById('opt-no-key-in-prompt').checked;
+  try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch {}
+}
+
+function toBase64Utf8(str) {
+  const bytes = new TextEncoder().encode(str);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
+
+function escHtml(s) {
+  return String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+}
+
+function updateStatusTags() {
+  state.profiles.forEach(p => {
+    const el = document.getElementById('tag-key-' + p.id);
+    if (!el) return;
+    const ok = Boolean((p.apiKey || '').trim());
+    el.className = 'tag ' + (ok ? 'ready' : 'missing');
+    el.textContent = ok ? '已填 Key' : '未填 Key';
+  });
+}
+
+function renderProfiles() {
+  const list = document.getElementById('profiles-list');
+  list.innerHTML = state.profiles.map(p => {
+    const isAct = p.id === state.activeId;
+    const hasKey = Boolean((p.apiKey || '').trim());
+    const show = Boolean(revealMap[p.id]);
+    return `<div class="p-card ${isAct ? 'active' : ''}">
+      <div class="p-top">
+        <div class="p-title">
+          <strong>${escHtml(p.name || p.id)}</strong>
+          <span class="tag ${isAct ? 'active' : ''}">${isAct ? '当前默认启动通道' : '备用通道'}</span>
+          <span class="tag ${hasKey ? 'ready' : 'missing'}" id="tag-key-${escHtml(p.id)}">${hasKey ? '已填 Key' : '未填 Key'}</span>
+          <span class="tag">${escHtml(p.id)}</span>
+        </div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          ${isAct ? '' : `<button type="button" class="btn sm primary" onclick="setActive('${escHtml(p.id)}')">设为默认通道</button>`}
+          <button type="button" class="btn sm danger" onclick="removeProfile('${escHtml(p.id)}')">删除</button>
+        </div>
+      </div>
+      <div class="grid">
+        <div class="field">
+          <label>槽位名称（会显示在桌面启动图标上）</label>
+          <input value="${escHtml(p.name)}" oninput="updateField('${escHtml(p.id)}','name',this.value)" placeholder="如：乐颂主力通道">
+        </div>
+        <div class="field">
+          <label>API Key（可直接替换）</label>
+          <div class="key-wrap">
+            <input type="${show ? 'text' : 'password'}" value="${escHtml(p.apiKey)}" oninput="updateField('${escHtml(p.id)}','apiKey',this.value)" placeholder="粘贴你的 API Key" autocomplete="off">
+            <button type="button" class="btn sm" onclick="toggleReveal('${escHtml(p.id)}')">${show ? '隐藏' : '显示'}</button>
+          </div>
+        </div>
+        <div class="field">
+          <label>默认模型 ID</label>
+          <input value="${escHtml(p.model)}" oninput="updateField('${escHtml(p.id)}','model',this.value)" placeholder="例如 lesong-auto / deepseek-v4-1-flash-261214">
+        </div>
+        <div class="field">
+          <label>接口 Base URL</label>
+          <input value="${escHtml(p.baseUrl)}" oninput="updateField('${escHtml(p.id)}','baseUrl',this.value)" placeholder="https://.../v1">
+        </div>
+        <div class="field">
+          <label>环境变量名（多 Key 自动隔离）</label>
+          <input value="${escHtml(p.envKey)}" oninput="updateField('${escHtml(p.id)}','envKey',this.value)" placeholder="LESONG_API_KEY">
+        </div>
+        <div class="field">
+          <label>协议类型</label>
+          <select onchange="updateField('${escHtml(p.id)}','wireApi',this.value)">
+            <option value="responses" ${p.wireApi !== 'chat' ? 'selected' : ''}>responses（推荐）</option>
+            <option value="chat" ${p.wireApi === 'chat' ? 'selected' : ''}>chat（兼容旧中转）</option>
+          </select>
+        </div>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+function buildPayload() {
+  const cleanProfiles = state.profiles.map(p => ({
+    id: sanitizeId(p.id, p.provider || 'custom'),
+    name: (p.name || p.id || '').trim(),
+    provider: p.provider || 'custom',
+    baseUrl: (p.baseUrl || '').trim(),
+    model: (p.model || '').trim(),
+    envKey: (p.envKey || '').trim(),
+    wireApi: p.wireApi || 'responses',
+    apiKey: state.noKeyInPrompt ? '' : (p.apiKey || '').trim(),
+  }));
+  return {
+    replaceAll: true,
+    activeId: sanitizeId(state.activeId, cleanProfiles[0]?.id || 'ark'),
+    fullAccess: state.fullAccess,
+    perProfileLaunchers: state.perProfileLaunchers,
+    profiles: cleanProfiles
+  };
+}
+
+function buildTerminalCommand(isUpdate) {
+  const payload = buildPayload();
+  const b64 = toBase64Utf8(JSON.stringify(payload));
+  if (state.os === 'win') {
+    const flags = [];
+    if (isUpdate) flags.push('-OnlyConfig');
+    if (state.perProfileLaunchers) flags.push('-PerProfileLaunchers');
+    if (state.fullAccess) flags.push('-FullAccess');
+    if (state.skipExecTest) flags.push('-SkipExecTest');
+    if (!state.noKeyInPrompt) flags.push('-NonInteractive');
+    flags.push(`-ProfilesB64 "${b64}"`);
+    return `$s = Join-Path $env:TEMP "install-codex-deepseek.ps1"; Invoke-WebRequest -UseBasicParsing "${RAW_BASE}/scripts/install-codex-deepseek.ps1" -OutFile $s; powershell -ExecutionPolicy Bypass -File $s ${flags.join(' ')}`;
+  } else {
+    const flags = [];
+    if (isUpdate) flags.push('--only-config');
+    if (state.perProfileLaunchers) flags.push('--per-profile-launchers');
+    if (state.fullAccess) flags.push('--full-access');
+    if (state.skipExecTest) flags.push('--skip-exec-test');
+    if (!state.noKeyInPrompt) flags.push('--yes');
+    flags.push(`--profiles-b64 '${b64}'`);
+    return `curl -fsSL "${RAW_BASE}/scripts/install-codex-deepseek.sh" -o /tmp/install-codex-deepseek.sh && bash /tmp/install-codex-deepseek.sh ${flags.join(' ')}`;
+  }
+}
+
+function renderOutput() {
+  const isWin = state.os === 'win';
+  document.getElementById('os-win').classList.toggle('active', isWin);
+  document.getElementById('os-mac').classList.toggle('active', !isWin);
+  document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.mode === state.mode));
+
+  document.getElementById('launcher-name').textContent = isWin ? '「启动 Codex CLI.cmd」' : '「启动 Codex CLI.command」';
+  document.getElementById('switcher-name').textContent = isWin ? '「切换 Codex Key.cmd」' : '「切换 Codex Key.command」';
+
+  const active = state.profiles.find(p => p.id === state.activeId) || state.profiles[0];
+  const filledCount = state.profiles.filter(p => (p.apiKey || '').trim()).length;
+  const warnEl = document.getElementById('key-warning');
+  if (!state.noKeyInPrompt && (!active || !(active.apiKey || '').trim())) {
+    warnEl.style.display = 'block';
+    warnEl.textContent = `提示：当前默认通道「${active ? active.name : ''}」尚未填写 API Key。你可以直接在上方粘贴 Key，或勾选「密钥不进聊天框」改用本机弹窗输入。`;
+  } else {
+    warnEl.style.display = 'none';
+  }
+
+  const osLabel = isWin ? 'Windows' : 'macOS';
+  const launcherFile = isWin ? '启动 Codex CLI.cmd' : '启动 Codex CLI.command';
+  const switcherFile = isWin ? '切换 Codex Key.cmd' : '切换 Codex Key.command';
+  const shellCmdInstall = buildTerminalCommand(false);
+  const shellCmdUpdate = buildTerminalCommand(true);
+
+  let text = '';
+  if (state.mode === 'install') {
+    text = [
+      `请读取 ${REPO_URL} 里的 SKILL.md，帮我在当前 ${osLabel} 电脑上执行【纯 Codex CLI 一键安装】（不要安装 Codex 桌面端）：`,
+      `1. 直接运行下方命令，自动补齐 Node.js 与 @openai/codex，写入我配置好的 ${state.profiles.length} 个通道（默认通道：${active.name} / ${active.model}），并保留我已有的 MCP 配置；`,
+      `2. 自动在桌面生成「${launcherFile}」一键启动工具${state.profiles.length > 1 ? `与「${switcherFile}」多 Key 切换工具` : ''}${state.perProfileLaunchers && state.profiles.length > 1 ? '（同时为每个 Key 生成独立启动图标）' : ''}；`,
+      `3. 执行完成后汇报 Codex CLI 版本、桌面启动图标路径以及连通性验收结果（不要在回复里回显我的原始 API Key）。`,
+      '',
+      '执行命令：',
+      shellCmdInstall
+    ].join('\n');
+  } else if (state.mode === 'update') {
+    text = [
+      `请帮我更新当前 ${osLabel} 电脑上的 Codex CLI 多 Key 配置，并重新生成桌面一键启动图标（无需重装 Node.js 和 Codex CLI）：`,
+      `1. 直接运行下方命令，按最新配置更新 Key 档案、切换默认通道为「${active.name}（${active.model}）」并重新生成桌面「${launcherFile}」${state.profiles.length > 1 ? `与「${switcherFile}」` : ''}；`,
+      `2. 保留我原有的 MCP 配置；完成后汇报新的默认通道和桌面启动图标路径（不要回显原始 API Key）。`,
+      '',
+      '执行命令：',
+      shellCmdUpdate
+    ].join('\n');
+  } else {
+    text = shellCmdInstall;
+  }
+
+  document.getElementById('output-cmd').textContent = text;
+  document.getElementById('summary-text').textContent =
+    `目标系统：${osLabel} · 默认通道：${active.name}（${active.model}） · 已配置 ${filledCount}/${state.profiles.length} 个 Key`;
+}
+
+function saveAndRender() {
+  persist();
+  renderProfiles();
+  renderOutput();
+}
+
+function copyOutput() {
+  const txt = document.getElementById('output-cmd').textContent || '';
+  if (!txt) return;
+  navigator.clipboard?.writeText(txt).then(() => {
+    showToast('已复制指令！直接粘贴发送给 Agent 即可一键完成');
+  }).catch(() => {
+    const ta = document.createElement('textarea');
+    ta.value = txt;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+    showToast('已复制指令到剪贴板');
+  });
+}
+
+// init checkboxes
+document.getElementById('opt-per-launcher').checked = Boolean(state.perProfileLaunchers);
+document.getElementById('opt-full-access').checked = Boolean(state.fullAccess);
+document.getElementById('opt-skip-exec').checked = Boolean(state.skipExecTest);
+document.getElementById('opt-no-key-in-prompt').checked = Boolean(state.noKeyInPrompt);
+renderProfiles();
+renderOutput();
+</script>
+</body>
+</html>

@@ -1,21 +1,28 @@
-﻿# install-codex-deepseek.ps1 — Windows 国内一步安装 Codex CLI + Codex 桌面端，并接入火山方舟 Ark / DeepSeek 官方
+# install-codex-deepseek.ps1 — Windows 国内一步安装 Codex CLI（不装桌面端），支持多 Key 管理切换与桌面一键启动
 # 用法: powershell -ExecutionPolicy Bypass -File .\scripts\install-codex-deepseek.ps1
-# 安全说明: 本脚本不含任何 API Key；密钥由使用者通过 Windows 原生密文弹窗亲自输入，仅写入当前用户级环境变量。
 
 [CmdletBinding()]
 param(
-    [ValidateSet('ark', 'deepseek', '')]
     [string]$Provider = '',
     [string]$Model = '',
-    [string]$ExpectedSha256 = '',
-    [switch]$SkipDesktop,
-    [switch]$NoLaunch,
+    [string]$BaseUrl = '',
+    [string]$WireApi = 'responses',
+    [string]$EnvKey = '',
+    [string]$ApiKey = '',
+    [string]$ProfileId = '',
+    [string]$ProfileName = '',
+    [string]$ProfilesB64 = '',
+    [string]$SwitchProfile = '',
+    [switch]$OnlyConfig,
+    [switch]$PerProfileLaunchers,
     [switch]$NoDesktopShortcut,
     [switch]$EnableUpdateCheck,
     [switch]$EnableStandaloneWebSearch,
     [switch]$FullAccess,
     [switch]$SkipExecTest,
     [switch]$SkipKey,
+    [switch]$SkipDesktop,
+    [switch]$NoLaunch,
     [switch]$NonInteractive,
     [switch]$Yes,
     [switch]$Help
@@ -26,7 +33,6 @@ try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 
 $Mirror = 'https://registry.npmmirror.com'
 $NodeMirror = 'https://npmmirror.com/mirrors/node'
-$DesktopBase = 'https://codexapp.agentsmirror.com/latest'
 
 function Write-Log([string]$Message) { Write-Host "[codex-setup] $Message" }
 function Write-Warn2([string]$Message) { Write-Host "[codex-setup][警告] $Message" -ForegroundColor Yellow }
@@ -35,16 +41,23 @@ function Stop-WithError([string]$Message) { Write-Host "[codex-setup][错误] $M
 if ($Help) {
     @'
 用法: powershell -ExecutionPolicy Bypass -File .\scripts\install-codex-deepseek.ps1 [选项]
-  -Provider ark|deepseek      默认通道（不指定时在弹窗中让用户选择）
-  -Model <模型名>             默认模型（ark 默认 deepseek-v4-1-flash-261214；deepseek 默认 deepseek-flash）
-  -ExpectedSha256 <SHA256>    可选：指定独立来源的官方 MSIX SHA256 进行强比对
-  -SkipDesktop                跳过 Codex 桌面端 (.msix) 下载与安装
-  -NoLaunch                   安装完成后不自动拉起 Codex 桌面端
-  -NoDesktopShortcut          不在桌面创建「启动 Codex CLI」快捷启动工具
-  -FullAccess                 开启全电脑权限（danger-full-access / never，仅限受信任本人设备）
+  -Provider <id>              默认通道（lesong / ark / deepseek / custom）
+  -Model <模型名>             默认模型
+  -BaseUrl <URL>              自定义接口 Base URL
+  -WireApi <responses|chat>   协议类型（默认 responses）
+  -EnvKey <变量名>            自定义环境变量名
+  -ApiKey <密钥>              直接传入 API Key（用于 HTML 生成器一步安装或替换 Key）
+  -ProfileId <ID>             配置槽位 ID
+  -ProfileName <名称>         配置槽位显示名称
+  -ProfilesB64 <Base64>       多 Key JSON 配置包的 Base64（由 index.html 生成）
+  -SwitchProfile <ID>         切换到已保存的某个 Key 槽位并重写配置与桌面启动器
+  -OnlyConfig                 仅更新 Key / 切换通道并重新生成桌面启动器（跳过 Node/Codex 安装）
+  -PerProfileLaunchers        为每个已保存的 Key 在桌面生成独立的一键启动图标
+  -NoDesktopShortcut          不在桌面创建「启动 Codex CLI.cmd」
+  -FullAccess                 开启全电脑权限（danger-full-access / never，仅限本人设备）
   -SkipExecTest               跳过 codex exec 验收
   -SkipKey                    跳过 API Key 弹窗
-  -NonInteractive             非交互/Agent 模式（不弹 GUI 窗，不等待 stdin）
+  -NonInteractive             非交互模式
 '@ | Write-Host
     exit 0
 }
@@ -83,9 +96,7 @@ function Invoke-ResumableDownload([string]$Url, [string]$OutFile, [int64]$Expect
             & curl.exe -fL --retry 8 --retry-delay 3 -C - --connect-timeout 20 -o $OutFile $Url
             if ($LASTEXITCODE -eq 0 -and (Test-Path $OutFile)) {
                 $actualBytes = (Get-Item $OutFile).Length
-                if ($ExpectedBytes -le 0 -or $actualBytes -eq $ExpectedBytes) {
-                    return $actualBytes
-                }
+                if ($ExpectedBytes -le 0 -or $actualBytes -eq $ExpectedBytes) { return $actualBytes }
                 Write-Warn2 "下载字节数不完整（期望 $ExpectedBytes，实际 $actualBytes），准备续传重试..."
             } else {
                 Write-Warn2 "curl.exe 下载中断（退出码 $LASTEXITCODE），准备重试..."
@@ -94,13 +105,8 @@ function Invoke-ResumableDownload([string]$Url, [string]$OutFile, [int64]$Expect
         }
         throw "下载多次重试后仍未完整完成：$Url"
     } else {
-        Write-Warn2 '未检测到 curl.exe，回退使用 Invoke-WebRequest（大文件可能较慢）'
         Invoke-WebRequest -Uri $Url -OutFile $OutFile -UseBasicParsing
-        $actualBytes = (Get-Item $OutFile).Length
-        if ($ExpectedBytes -gt 0 -and $actualBytes -ne $ExpectedBytes) {
-            throw "下载文件被截断（期望 $ExpectedBytes 字节，实际 $actualBytes 字节）"
-        }
-        return $actualBytes
+        return (Get-Item $OutFile).Length
     }
 }
 
@@ -110,7 +116,7 @@ function Show-KeyDialog([string]$DefaultProvider, [bool]$DefaultFullAccess) {
     [System.Windows.Forms.Application]::EnableVisualStyles()
 
     $form = New-Object System.Windows.Forms.Form
-    $form.Text = 'Codex 国内一步配置 · 填写 API Key'
+    $form.Text = 'Codex CLI 国内一步配置 · 填写 API Key'
     $form.Size = New-Object System.Drawing.Size(470, 300)
     $form.StartPosition = 'CenterScreen'
     $form.FormBorderStyle = 'FixedDialog'
@@ -128,13 +134,14 @@ function Show-KeyDialog([string]$DefaultProvider, [bool]$DefaultFullAccess) {
     $cmb.DropDownStyle = 'DropDownList'
     $cmb.Location = New-Object System.Drawing.Point(20, 42)
     $cmb.Size = New-Object System.Drawing.Size(420, 26)
-    [void]$cmb.Items.Add('火山方舟 Ark（推荐，填 ARK_API_KEY）')
-    [void]$cmb.Items.Add('DeepSeek 官方（填 DEEPSEEK_API_KEY）')
-    $cmb.SelectedIndex = if ($DefaultProvider -eq 'deepseek') { 1 } else { 0 }
+    [void]$cmb.Items.Add('乐颂统一通道（LESONG_API_KEY）')
+    [void]$cmb.Items.Add('火山方舟 Ark（ARK_API_KEY）')
+    [void]$cmb.Items.Add('DeepSeek 官方（DEEPSEEK_API_KEY）')
+    $cmb.SelectedIndex = if ($DefaultProvider -eq 'lesong') { 0 } elseif ($DefaultProvider -eq 'deepseek') { 2 } else { 1 }
     $form.Controls.Add($cmb)
 
     $lblKey = New-Object System.Windows.Forms.Label
-    $lblKey.Text = '2. 粘贴你的 API Key（密文隐藏，绝不经由聊天记录）：'
+    $lblKey.Text = '2. 粘贴你的 API Key（密文隐藏，仅存本机）：'
     $lblKey.Location = New-Object System.Drawing.Point(20, 82)
     $lblKey.Size = New-Object System.Drawing.Size(420, 20)
     $form.Controls.Add($lblKey)
@@ -153,7 +160,7 @@ function Show-KeyDialog([string]$DefaultProvider, [bool]$DefaultFullAccess) {
     $form.Controls.Add($chkFull)
 
     $lblNote = New-Object System.Windows.Forms.Label
-    $lblNote.Text = '保存后将写入 Windows 用户级环境变量，CLI 与 Codex 桌面端永久生效。'
+    $lblNote.Text = '保存后将自动写入本机配置，并在桌面生成「启动 Codex CLI.cmd」。'
     $lblNote.ForeColor = [System.Drawing.Color]::DimGray
     $lblNote.Location = New-Object System.Drawing.Point(20, 176)
     $lblNote.Size = New-Object System.Drawing.Size(420, 20)
@@ -176,288 +183,428 @@ function Show-KeyDialog([string]$DefaultProvider, [bool]$DefaultFullAccess) {
     $form.Controls.Add($btnSkip)
 
     $res = $form.ShowDialog()
-    $chosenProv = if ($cmb.SelectedIndex -eq 1) { 'deepseek' } else { 'ark' }
+    $chosenProv = if ($cmb.SelectedIndex -eq 0) { 'lesong' } elseif ($cmb.SelectedIndex -eq 2) { 'deepseek' } else { 'ark' }
     $chosenKey = if ($res -eq [System.Windows.Forms.DialogResult]::OK) { $txtKey.Text.Trim() } else { '' }
     $chosenFull = $chkFull.Checked
     $form.Dispose()
-    return @{ Provider = $chosenProv; Key = $chosenKey; FullAccess = $chosenFull; Accepted = ($res -eq [System.Windows.Forms.DialogResult]::OK) }
+    return @{ Provider = $chosenProv; Key = $chosenKey; FullAccess = $chosenFull }
 }
 
+if ($SwitchProfile) { $OnlyConfig = $true }
+
 # ---------- 1. 检测系统与架构 ----------
-Write-Log '步骤 1/8：检测系统与架构'
+Write-Log '步骤 1/6：检测系统与架构（纯 Codex CLI 模式，不安装桌面端）'
 $arch = $env:PROCESSOR_ARCHITECTURE
 if ($env:PROCESSOR_ARCHITEW6432) { $arch = $env:PROCESSOR_ARCHITEW6432 }
 Write-Log "架构: $arch，PowerShell: $($PSVersionTable.PSVersion)"
-
-# ---------- 2. 检测并补装 Node.js LTS ----------
-Write-Log '步骤 2/8：检测 Node.js / npm'
 Update-SessionPath
-if (-not (Test-Command 'node') -or -not (Test-Command 'npm')) {
-    Write-Log '未检测到 Node.js，开始自动安装 LTS'
-    if (Test-Command 'winget') {
-        try { & winget install -e --id OpenJS.NodeJS.LTS --accept-source-agreements --accept-package-agreements } catch { Write-Warn2 $_.Exception.Message }
+
+# ---------- 2 & 3. 检测并补装 Node.js LTS + Codex CLI ----------
+if (-not $OnlyConfig) {
+    Write-Log '步骤 2/6：检测 Node.js / npm'
+    if (-not (Test-Command 'node') -or -not (Test-Command 'npm')) {
+        Write-Log '未检测到 Node.js，开始自动安装 LTS'
+        if (Test-Command 'winget') {
+            try { & winget install -e --id OpenJS.NodeJS.LTS --accept-source-agreements --accept-package-agreements } catch { Write-Warn2 $_.Exception.Message }
+            Update-SessionPath
+        }
+        if (-not (Test-Command 'node')) {
+            try {
+                $idx = Invoke-RestMethod -Uri "$NodeMirror/index.json" -TimeoutSec 20
+                $lts = $idx | Where-Object { $_.lts -and $_.lts -ne $false } | Select-Object -First 1
+                $ver = $lts.version
+                $msiArch = if ($arch -eq 'ARM64') { 'arm64' } else { 'x64' }
+                $msiUrl = "$NodeMirror/$ver/node-$ver-$msiArch.msi"
+                $msiPath = Join-Path $env:TEMP "node-$ver-$msiArch.msi"
+                Write-Log "从国内镜像下载 Node.js LTS: $msiUrl"
+                $expLen = Get-RemoteContentLength -Url $msiUrl
+                [void](Invoke-ResumableDownload -Url $msiUrl -OutFile $msiPath -ExpectedBytes $expLen)
+                Start-Process msiexec.exe -ArgumentList "/i `"$msiPath`" /passive /norestart" -Wait
+                Remove-Item $msiPath -Force -ErrorAction SilentlyContinue
+                Update-SessionPath
+            } catch {
+                Stop-WithError "Node.js 自动安装失败，请手动前往 https://npmmirror.com/mirrors/node/ 安装后重跑: $($_.Exception.Message)"
+            }
+        }
+    }
+    Write-Log "Node.js $(& node -v)，npm $(& npm -v) 已就绪"
+
+    Write-Log "步骤 3/6：安装 @openai/codex（镜像 $Mirror）"
+    if (-not (Test-Command 'codex')) {
+        & npm install -g @openai/codex --registry=$Mirror
         Update-SessionPath
     }
-    if (-not (Test-Command 'node')) {
-        try {
-            $idx = Invoke-RestMethod -Uri "$NodeMirror/index.json" -TimeoutSec 20
-            $lts = $idx | Where-Object { $_.lts -and $_.lts -ne $false } | Select-Object -First 1
-            $ver = $lts.version
-            $msiArch = if ($arch -eq 'ARM64') { 'arm64' } else { 'x64' }
-            $msiUrl = "$NodeMirror/$ver/node-$ver-$msiArch.msi"
-            $msiPath = Join-Path $env:TEMP "node-$ver-$msiArch.msi"
-            Write-Log "从国内镜像下载 Node.js LTS: $msiUrl"
-            $expLen = Get-RemoteContentLength -Url $msiUrl
-            [void](Invoke-ResumableDownload -Url $msiUrl -OutFile $msiPath -ExpectedBytes $expLen)
-            Start-Process msiexec.exe -ArgumentList "/i `"$msiPath`" /passive /norestart" -Wait
-            Remove-Item $msiPath -Force -ErrorAction SilentlyContinue
-            Update-SessionPath
-        } catch {
-            Stop-WithError "Node.js 自动安装失败，请手动前往 https://npmmirror.com/mirrors/node/ 安装后重跑: $($_.Exception.Message)"
-        }
-    }
-}
-Write-Log "Node.js $(& node -v)，npm $(& npm -v) 已就绪"
-
-# ---------- 3. 通过国内镜像安装 Codex CLI ----------
-Write-Log "步骤 3/8：安装 @openai/codex（镜像 $Mirror）"
-if (-not (Test-Command 'codex')) {
-    & npm install -g @openai/codex --registry=$Mirror
-    Update-SessionPath
-}
-if (-not (Test-Command 'codex')) { Stop-WithError '安装后仍找不到 codex 命令，请重开终端检查 PATH' }
-Write-Log "Codex CLI 版本: $(& codex --version)"
-
-# ---------- 4. 从国内镜像下载、强校验并安装 Codex 桌面端 (.msix) ----------
-Write-Log '步骤 4/8：检测并安装 Codex 桌面端'
-$existingApp = $null
-try { $existingApp = Get-AppxPackage -Name '*Codex*' -ErrorAction SilentlyContinue | Select-Object -First 1 } catch { }
-if ($SkipDesktop) {
-    Write-Log '按参数跳过 Codex 桌面端安装'
-} elseif ($existingApp) {
-    Write-Log "已检测到 Codex 桌面端: $($existingApp.PackageFullName)"
+    if (-not (Test-Command 'codex')) { Stop-WithError '安装后仍找不到 codex 命令，请重开终端检查 PATH' }
+    Write-Log "Codex CLI 版本: $(& codex --version)"
 } else {
-    $msixUrl = "$DesktopBase/win-x64"
-    $msixPath = Join-Path $env:TEMP 'Codex-win-x64.msix'
-    $installSucceeded = $false
-    try {
-        $expectedSize = Get-RemoteContentLength -Url $msixUrl
-        if ($expectedSize -gt 0) {
-            Write-Log "远端安装包大小: $([math]::Round($expectedSize / 1MB, 1)) MB ($expectedSize 字节)"
-        }
-        $actualSize = Invoke-ResumableDownload -Url $msixUrl -OutFile $msixPath -ExpectedBytes $expectedSize
-        if ($actualSize -lt 50MB) {
-            throw "下载文件异常过小（$actualSize 字节），已中止安装"
-        }
-        # 校验 MSIX ZIP 魔数 (PK)
-        $fs = [System.IO.File]::OpenRead($msixPath)
-        $head = New-Object byte[] 2
-        [void]$fs.Read($head, 0, 2)
-        $fs.Close()
-        if ($head[0] -ne 0x50 -or $head[1] -ne 0x4B) {
-            throw '下载文件不是有效的 MSIX/ZIP 包（文件头校验失败），已中止安装'
-        }
-        # 强 SHA256 校验：不匹配则硬中止，绝不安装未通过校验的安装包
-        $actualSha = (Get-FileHash -Path $msixPath -Algorithm SHA256).Hash.ToLowerInvariant()
-        if ($ExpectedSha256) {
-            if ($actualSha -ne $ExpectedSha256.Trim().ToLowerInvariant()) {
-                throw "SHA256 与用户指定独立哈希不匹配（期望: $ExpectedSha256，实际: $actualSha），已硬中止安装"
-            }
-            Write-Log "Codex 桌面端 SHA256 已通过用户独立哈希校验: $($actualSha.Substring(0, 16))..."
-        } else {
-            $sums = ''
-            try { $sums = (Invoke-WebRequest -Uri "$DesktopBase/checksums" -UseBasicParsing -TimeoutSec 20).Content } catch { }
-            if (-not $sums -or ($sums -notmatch '[a-fA-F0-9]{64}')) {
-                throw "无法获取校验清单，出于安全考虑已中止桌面端安装（当前文件 SHA256: $actualSha）"
-            }
-            if ($sums -notmatch $actualSha) {
-                throw "SHA256 校验失败（实际: $actualSha），文件可能被截断或镜像未同步完成，已硬中止安装"
-            }
-            Write-Log "Codex 桌面端大小与 SHA256 校验通过: $($actualSha.Substring(0, 16))..."
-        }
-        Add-AppxPackage -Path $msixPath
-        $installSucceeded = $true
-        Write-Log 'Codex 桌面端安装成功'
-    } catch {
-        Write-Warn2 "Codex 桌面端安装已中止（CLI 配置将继续）: $($_.Exception.Message)"
-        Write-Warn2 "如需手动安装，请使用 curl.exe -fL --retry 8 -C - -o Codex-win-x64.msix $msixUrl 下载并核对 SHA256 后双击安装。"
-    } finally {
-        if ($installSucceeded -or (Test-Path $msixPath)) {
-            Remove-Item $msixPath -Force -ErrorAction SilentlyContinue
-        }
-    }
+    Write-Log '步骤 2-3/6：-OnlyConfig 模式，跳过 Node.js 与 Codex CLI 安装'
+    if (-not (Test-Command 'node')) { Stop-WithError '未检测到 node，请先去掉 -OnlyConfig 执行完整安装' }
 }
 
-# ---------- 5. 弹出原生密文框选择通道与填写 API Key ----------
-Write-Log '步骤 5/8：配置通道与 API Key'
-$EnteredKey = ''
-if (-not $SkipKey -and -not $NonInteractive) {
+# ---------- 4. 合并多 Key 档案、写入 config.toml、环境变量与桌面启动器 ----------
+Write-Log '步骤 4/6：更新多 Key 档案、config.toml 与桌面一键启动器'
+$CodexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE '.codex' }
+New-Item -ItemType Directory -Path $CodexHome -Force | Out-Null
+
+if (-not $ProfilesB64 -and -not $SwitchProfile -and -not $ApiKey -and -not $SkipKey -and -not $NonInteractive) {
     try {
         $dlg = Show-KeyDialog -DefaultProvider $Provider -DefaultFullAccess ([bool]$FullAccess)
         if (-not $Provider) { $Provider = $dlg.Provider }
         if ($dlg.FullAccess) { $FullAccess = $true }
-        $EnteredKey = $dlg.Key
+        $ApiKey = $dlg.Key
     } catch {
-        Write-Warn2 "无法弹出图形窗口（$($_.Exception.Message)），改用命令行默认配置"
+        Write-Warn2 "无法弹出图形窗口（$($_.Exception.Message)），沿用命令行参数"
     }
 }
-if (-not $Provider) { $Provider = 'ark' }
-if ($Provider -eq 'ark') {
-    $EnvVar = 'ARK_API_KEY'
-    if (-not $Model) { $Model = 'deepseek-v4-1-flash-261214' }
+
+$desktopDir = [Environment]::GetFolderPath('Desktop')
+$env:LS_CODEX_HOME = $CodexHome
+$env:LS_DESKTOP_DIR = $desktopDir
+$env:LS_PROVIDER = $Provider
+$env:LS_MODEL = $Model
+$env:LS_BASE_URL = $BaseUrl
+$env:LS_WIRE_API = $WireApi
+$env:LS_ENV_VAR = $EnvKey
+$env:LS_API_KEY = $ApiKey
+$env:LS_PROFILE_ID = $ProfileId
+$env:LS_PROFILE_NAME = $ProfileName
+$env:LS_PROFILES_B64 = $ProfilesB64
+$env:LS_SWITCH_PROFILE = $SwitchProfile
+$env:LS_UPDATE_CHECK = if ($EnableUpdateCheck) { 'true' } else { 'false' }
+$env:LS_WEB_SEARCH = if ($EnableStandaloneWebSearch) { 'true' } else { 'false' }
+$env:LS_FULL_ACCESS = if ($FullAccess) { '1' } else { '0' }
+$env:LS_NO_DESKTOP = if ($NoDesktopShortcut) { '1' } else { '0' }
+$env:LS_PER_PROFILE = if ($PerProfileLaunchers) { '1' } else { '0' }
+
+$nodeScript = @'
+const fs = require('node:fs');
+const path = require('node:path');
+
+const codexHome = process.env.LS_CODEX_HOME;
+const desktopDir = process.env.LS_DESKTOP_DIR;
+const profilesPath = path.join(codexHome, 'profiles.json');
+const configPath = path.join(codexHome, 'config.toml');
+const envCmdPath = path.join(codexHome, 'active-env.cmd');
+
+const PRESETS = {
+  lesong: {
+    name: '乐颂统一通道',
+    baseUrl: 'https://lesong.blockenglish.cn/api/v1',
+    model: 'lesong-auto',
+    envKey: 'LESONG_API_KEY',
+    wireApi: 'responses',
+  },
+  ark: {
+    name: '火山方舟 Ark',
+    baseUrl: 'https://ark.cn-beijing.volces.com/api/v3',
+    model: 'deepseek-v4-1-flash-261214',
+    envKey: 'ARK_API_KEY',
+    wireApi: 'responses',
+  },
+  deepseek: {
+    name: 'DeepSeek 官方',
+    baseUrl: 'https://api.deepseek.com/',
+    model: 'deepseek-flash',
+    envKey: 'DEEPSEEK_API_KEY',
+    wireApi: 'responses',
+  },
+};
+
+function sanitizeId(raw, fallback = 'custom') {
+  const s = String(raw || '').trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
+  return s || fallback;
+}
+function sanitizeEnvKey(raw, id) {
+  const s = String(raw || '').trim().toUpperCase().replace(/[^A-Z0-9_]/g, '_');
+  if (s && /^[A-Z]/.test(s)) return s;
+  return 'CODEX_KEY_' + sanitizeId(id, 'CUSTOM').toUpperCase().replace(/-/g, '_');
+}
+function loadStore() {
+  try {
+    if (fs.existsSync(profilesPath)) {
+      const parsed = JSON.parse(fs.readFileSync(profilesPath, 'utf8'));
+      if (parsed && Array.isArray(parsed.profiles)) return parsed;
+    }
+  } catch {}
+  return { activeId: '', profiles: [] };
+}
+
+const store = loadStore();
+const byId = new Map(store.profiles.map(p => [p.id, p]));
+
+if (process.env.LS_PROFILES_B64) {
+  const payload = JSON.parse(Buffer.from(process.env.LS_PROFILES_B64, 'base64').toString('utf8'));
+  const list = Array.isArray(payload.profiles) ? payload.profiles : [];
+  if (payload.replaceAll) byId.clear();
+  for (const item of list) {
+    const baseType = sanitizeId(item.provider || item.id, 'custom');
+    const preset = PRESETS[baseType] || {};
+    const id = sanitizeId(item.id || item.provider, 'custom');
+    const prev = byId.get(id) || {};
+    const envKey = sanitizeEnvKey(item.envKey || prev.envKey || preset.envKey, id);
+    const apiKey = (item.apiKey !== undefined && String(item.apiKey).trim()) ? String(item.apiKey).trim() : (prev.apiKey || '');
+    byId.set(id, {
+      id,
+      name: String(item.name || prev.name || preset.name || id).trim(),
+      provider: baseType,
+      baseUrl: String(item.baseUrl || prev.baseUrl || preset.baseUrl || '').trim(),
+      model: String(item.model || prev.model || preset.model || 'deepseek-v4-1-flash-261214').trim(),
+      envKey,
+      wireApi: String(item.wireApi || prev.wireApi || preset.wireApi || 'responses').trim() || 'responses',
+      apiKey,
+    });
+  }
+  if (payload.activeId && byId.has(sanitizeId(payload.activeId))) store.activeId = sanitizeId(payload.activeId);
+  if (payload.fullAccess) process.env.LS_FULL_ACCESS = '1';
+  if (payload.perProfileLaunchers) process.env.LS_PER_PROFILE = '1';
+} else if (process.env.LS_SWITCH_PROFILE) {
+  const target = sanitizeId(process.env.LS_SWITCH_PROFILE);
+  if (!byId.has(target)) {
+    console.error('[codex-setup][错误] 未找到已保存的槽位:', target);
+    process.exit(1);
+  }
+  store.activeId = target;
 } else {
-    $EnvVar = 'DEEPSEEK_API_KEY'
-    if (-not $Model) { $Model = 'deepseek-flash' }
+  const prov = sanitizeId(process.env.LS_PROVIDER || store.activeId || 'ark', 'ark');
+  const preset = PRESETS[prov] || {};
+  const id = sanitizeId(process.env.LS_PROFILE_ID || prov, prov);
+  const prev = byId.get(id) || {};
+  const envKey = sanitizeEnvKey(process.env.LS_ENV_VAR || prev.envKey || preset.envKey, id);
+  const apiKey = (process.env.LS_API_KEY && process.env.LS_API_KEY.trim())
+    ? process.env.LS_API_KEY.trim()
+    : (prev.apiKey || process.env[envKey] || '');
+  byId.set(id, {
+    id,
+    name: String(process.env.LS_PROFILE_NAME || prev.name || preset.name || id).trim(),
+    provider: prov,
+    baseUrl: String(process.env.LS_BASE_URL || prev.baseUrl || preset.baseUrl || 'https://ark.cn-beijing.volces.com/api/v3').trim(),
+    model: String(process.env.LS_MODEL || prev.model || preset.model || 'deepseek-v4-1-flash-261214').trim(),
+    envKey,
+    wireApi: String(process.env.LS_WIRE_API || prev.wireApi || preset.wireApi || 'responses').trim() || 'responses',
+    apiKey,
+  });
+  store.activeId = id;
 }
 
-if ($EnteredKey) {
-    [Environment]::SetEnvironmentVariable($EnvVar, $EnteredKey, 'User')
-    Set-Item -Path "Env:$EnvVar" -Value $EnteredKey
-    Write-Log "$EnvVar 已写入 Windows 用户级环境变量（CLI 与桌面端永久生效）"
-    $EnteredKey = ''
-} else {
-    $saved = [Environment]::GetEnvironmentVariable($EnvVar, 'User')
-    if ($saved) {
-        Set-Item -Path "Env:$EnvVar" -Value $saved
-        Write-Log "保留已有用户级环境变量 $EnvVar"
-    } else {
-        Write-Warn2 "未填写 $EnvVar，可稍后重跑本脚本填写"
+const profiles = [...byId.values()];
+if (!profiles.length) { console.error('[codex-setup][错误] 无有效 Key 配置'); process.exit(1); }
+if (!store.activeId || !byId.has(store.activeId)) store.activeId = profiles[0].id;
+const active = byId.get(store.activeId);
+
+fs.writeFileSync(profilesPath, JSON.stringify({ version: 2, updatedAt: new Date().toISOString(), activeId: store.activeId, profiles }, null, 2) + '\n', 'utf8');
+
+// 生成 active-env.cmd（供桌面 .cmd 启动器直接加载，避免重启终端才生效）
+const envCmdLines = ['@echo off'];
+const emitted = new Set();
+for (const p of profiles) {
+  if (!p.apiKey || emitted.has(p.envKey)) continue;
+  emitted.add(p.envKey);
+  const safeVal = String(p.apiKey).replace(/%/g, '%%').replace(/"/g, '');
+  envCmdLines.push(`set "${p.envKey}=${safeVal}"`);
+}
+fs.writeFileSync(envCmdPath, envCmdLines.join('\r\n') + '\r\n', 'utf8');
+
+// 备份并写入 config.toml（保留已有 [mcp_servers.*]）
+let preservedMcp = '';
+if (fs.existsSync(configPath)) {
+  const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
+  fs.copyFileSync(configPath, `${configPath}.bak-${stamp}`);
+  const lines = fs.readFileSync(configPath, 'utf8').split(/\r?\n/);
+  const kept = [];
+  let inMcp = false;
+  for (const ln of lines) {
+    const tr = ln.trim();
+    if (/^\[/.test(tr)) inMcp = /^\[mcp_servers\b/i.test(tr);
+    if (inMcp) kept.push(ln);
+  }
+  preservedMcp = kept.join('\n').trim();
+}
+
+const fullAccessBlock = process.env.LS_FULL_ACCESS === '1'
+  ? 'sandbox_mode = "danger-full-access"\napproval_policy = "never"\n'
+  : '';
+const providerBlocks = profiles.map(p => {
+  const extra = p.provider === 'deepseek' ? 'supports_standalone_web_search = true\n' : '';
+  return [
+    `[model_providers.${p.id}]`,
+    `name = ${JSON.stringify(p.name)}`,
+    `base_url = ${JSON.stringify(p.baseUrl)}`,
+    `wire_api = ${JSON.stringify(p.wireApi || 'responses')}`,
+    `env_key = ${JSON.stringify(p.envKey)}`,
+    extra.trimEnd(),
+  ].filter(Boolean).join('\n');
+}).join('\n\n');
+
+const cfgLines = [
+  `check_for_update_on_startup = ${process.env.LS_UPDATE_CHECK === 'true' ? 'true' : 'false'}`,
+  `model = ${JSON.stringify(active.model)}`,
+  `model_provider = ${JSON.stringify(active.id)}`,
+  `forced_login_method = "api"`,
+  `model_reasoning_effort = "high"`,
+  `show_raw_agent_reasoning = true`,
+  `suppress_unstable_features_warning = true`,
+  fullAccessBlock.trimEnd(),
+  '',
+  '[features]',
+  `standalone_web_search = ${process.env.LS_WEB_SEARCH === 'true' ? 'true' : 'false'}`,
+  '',
+  providerBlocks,
+  preservedMcp ? '\n' + preservedMcp : '',
+].filter((x, i, arr) => !(x === '' && arr[i - 1] === '')).join('\n') + '\n';
+fs.writeFileSync(configPath, cfgLines, 'utf8');
+console.log(`[codex-setup] 已写入 config.toml（当前默认通道: ${active.name} [${active.id}] / ${active.model}，共管理 ${profiles.length} 个 Key 槽位）`);
+
+if (process.env.LS_NO_DESKTOP !== '1' && desktopDir && fs.existsSync(desktopDir)) {
+  const buildCmd = (p, isDefault) => [
+    '@echo off',
+    'chcp 65001 >nul',
+    `title Codex CLI - ${p.name}`,
+    'set "PATH=%APPDATA%\\npm;%PATH%"',
+    'if exist "%USERPROFILE%\\.codex\\active-env.cmd" call "%USERPROFILE%\\.codex\\active-env.cmd"',
+    'cd /d "%USERPROFILE%"',
+    'echo ================================================',
+    'echo   Codex CLI 一键启动',
+    `echo   当前通道: ${p.name} (${p.model})`,
+    'echo   按 Ctrl+C 退出',
+    'echo ================================================',
+    isDefault ? 'call codex' : `call codex -c model_provider=${p.id} -c model=${p.model}`,
+    'if errorlevel 1 (',
+    '  echo.',
+    '  echo [提示] Codex CLI 已退出，请检查上方输出。',
+    '  pause',
+    ')',
+  ].join('\r\n') + '\r\n';
+
+  const mainCmd = path.join(desktopDir, '启动 Codex CLI.cmd');
+  fs.writeFileSync(mainCmd, buildCmd(active, true), 'utf8');
+  console.log(`[codex-setup] 已生成桌面一键启动器: ${mainCmd}`);
+
+  if (process.env.LS_PER_PROFILE === '1' && profiles.length > 1) {
+    for (const p of profiles) {
+      const safeName = p.name.replace(/[\\/:*?"<>|]/g, '_');
+      const fp = path.join(desktopDir, `启动 Codex CLI - ${safeName}.cmd`);
+      fs.writeFileSync(fp, buildCmd(p, false), 'utf8');
+      console.log(`[codex-setup] 已生成独立通道启动器: ${fp}`);
     }
+  }
+
+  if (profiles.length > 1) {
+    const switcherCmd = path.join(desktopDir, '切换 Codex Key.cmd');
+    const switcherJs = path.join(codexHome, 'switch-profile.mjs');
+    fs.writeFileSync(switcherJs, `import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import readline from 'node:readline';
+const codexHome = process.env.CODEX_HOME || path.join(os.homedir(), '.codex');
+const profilesPath = path.join(codexHome, 'profiles.json');
+const configPath = path.join(codexHome, 'config.toml');
+const store = JSON.parse(fs.readFileSync(profilesPath, 'utf8'));
+console.log('\\n=== Codex CLI 多 Key 通道切换 ===');
+store.profiles.forEach((p, idx) => {
+  const mark = p.id === store.activeId ? ' [当前默认]' : '';
+  console.log(\`  [\${idx + 1}] \${p.name} (\${p.id}) · 模型: \${p.model}\${mark}\`);
+});
+const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+rl.question('\\n请输入编号并回车切换默认通道（直接回车取消）: ', (ans) => {
+  rl.close();
+  const n = Number(String(ans || '').trim());
+  if (!n || n < 1 || n > store.profiles.length) { console.log('已取消'); return; }
+  const picked = store.profiles[n - 1];
+  store.activeId = picked.id;
+  store.updatedAt = new Date().toISOString();
+  fs.writeFileSync(profilesPath, JSON.stringify(store, null, 2) + '\\n', 'utf8');
+  if (fs.existsSync(configPath)) {
+    let txt = fs.readFileSync(configPath, 'utf8');
+    txt = txt.replace(/^model\\s*=.*$/m, 'model = ' + JSON.stringify(picked.model));
+    txt = txt.replace(/^model_provider\\s*=.*$/m, 'model_provider = ' + JSON.stringify(picked.id));
+    fs.writeFileSync(configPath, txt, 'utf8');
+  }
+  const mainCmd = path.join(process.env.USERPROFILE || os.homedir(), 'Desktop', '启动 Codex CLI.cmd');
+  if (fs.existsSync(mainCmd)) {
+    let ltxt = fs.readFileSync(mainCmd, 'utf8');
+    ltxt = ltxt.replace(/^title Codex CLI - .*$/m, 'title Codex CLI - ' + picked.name);
+    ltxt = ltxt.replace(/^echo   当前通道: .*$/m, 'echo   当前通道: ' + picked.name + ' (' + picked.model + ')');
+    fs.writeFileSync(mainCmd, ltxt, 'utf8');
+  }
+  console.log(\`\\n✓ 已切换到：\${picked.name} (\${picked.model})，现在双击桌面「启动 Codex CLI.cmd」即可使用！\\n\`);
+});
+`, 'utf8');
+    const switcherBody = [
+      '@echo off',
+      'chcp 65001 >nul',
+      'title 切换 Codex Key 通道',
+      'node "%USERPROFILE%\\.codex\\switch-profile.mjs"',
+      'pause',
+    ].join('\r\n') + '\r\n';
+    fs.writeFileSync(switcherCmd, switcherBody, 'utf8');
+    console.log(`[codex-setup] 已生成桌面多 Key 切换工具: ${switcherCmd}`);
+  }
+}
+'@
+
+$tmpJs = Join-Path $env:TEMP ("codex-cfg-" + [guid]::NewGuid().ToString('N') + ".cjs")
+[System.IO.File]::WriteAllText($tmpJs, $nodeScript, (New-Object System.Text.UTF8Encoding($false)))
+try {
+    & node $tmpJs
+    if ($LASTEXITCODE -ne 0) { Stop-WithError '写入配置失败' }
+} finally {
+    Remove-Item $tmpJs -Force -ErrorAction SilentlyContinue
 }
 
-# ---------- 6. 备份并写入双通道无密钥 config.toml ----------
-Write-Log '步骤 6/8：备份并写入 config.toml'
-$CodexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE '.codex' }
-New-Item -ItemType Directory -Path $CodexHome -Force | Out-Null
-$ConfigPath = Join-Path $CodexHome 'config.toml'
-if (Test-Path $ConfigPath) {
-    $Bak = "$ConfigPath.bak-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
-    Copy-Item -Path $ConfigPath -Destination $Bak -Force
-    Write-Log "已备份原配置: $Bak"
-}
-
-$UpdateCheckStr = if ($EnableUpdateCheck) { 'true' } else { 'false' }
-$WebSearchStr = if ($EnableStandaloneWebSearch) { 'true' } else { 'false' }
-$FullAccessBlock = if ($FullAccess) { "sandbox_mode = `"danger-full-access`"`r`napproval_policy = `"never`"`r`n" } else { '' }
-
-$CfgContent = @"
-check_for_update_on_startup = $UpdateCheckStr
-model = "$Model"
-model_provider = "$Provider"
-forced_login_method = "api"
-model_reasoning_effort = "high"
-show_raw_agent_reasoning = true
-suppress_unstable_features_warning = true
-$FullAccessBlock
-[features]
-standalone_web_search = $WebSearchStr
-
-[model_providers.deepseek]
-name = "deepseek"
-base_url = "https://api.deepseek.com/"
-wire_api = "responses"
-env_key = "DEEPSEEK_API_KEY"
-supports_standalone_web_search = true
-
-[model_providers.ark]
-name = "Volcengine Ark"
-base_url = "https://ark.cn-beijing.volces.com/api/v3"
-wire_api = "responses"
-env_key = "ARK_API_KEY"
-
-[desktop]
-enabled-reasoning-efforts = ["low", "medium", "high", "xhigh", "ultra", "max"]
-"@
-[System.IO.File]::WriteAllText($ConfigPath, $CfgContent, (New-Object System.Text.UTF8Encoding($false)))
-Write-Log "已写入无密钥双通道配置: $ConfigPath"
-
-# ---------- 7. 严格配置校验与防卡死连通验收 ----------
-Write-Log '步骤 7/8：执行 codex --strict-config doctor 与连通验收'
-try { & codex --strict-config doctor } catch { Write-Warn2 'doctor 返回非 0，请查看上方输出' }
-
-if (-not $SkipExecTest) {
-    $tmpDir = Join-Path $env:TEMP ("codex-test-" + [guid]::NewGuid().ToString('N'))
-    New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
-    try {
-        # 显式关闭 stdin（通过管道传入空串）并加 120s 超时，防止非交互/Agent 会话永久挂起
-        $job = Start-Job -ScriptBlock {
-            param($WorkDir, $PathVal, $ArkVal, $DsVal, $HomeVal)
-            $env:Path = $PathVal
-            if ($ArkVal) { $env:ARK_API_KEY = $ArkVal }
-            if ($DsVal) { $env:DEEPSEEK_API_KEY = $DsVal }
-            if ($HomeVal) { $env:CODEX_HOME = $HomeVal }
-            '' | & codex exec --strict-config --skip-git-repo-check --ephemeral -s read-only -c approval_policy=never -C $WorkDir '请只回复两个字：成功' 2>&1
-            return $LASTEXITCODE
-        } -ArgumentList $tmpDir, $env:Path, $env:ARK_API_KEY, $env:DEEPSEEK_API_KEY, $env:CODEX_HOME
-
-        if (Wait-Job -Job $job -Timeout 120) {
-            $out = Receive-Job -Job $job
-            $out | ForEach-Object { if ($_ -isnot [int]) { Write-Host $_ } }
-            $code = ($out | Where-Object { $_ -is [int] } | Select-Object -Last 1)
-            if ($code -eq 0) {
-                Write-Log 'codex exec 连通验收通过！'
-            } else {
-                Write-Warn2 "codex exec 返回退出码 $code，请确认 $EnvVar 有效且网络通畅"
-            }
-        } else {
-            Stop-Job -Job $job -ErrorAction SilentlyContinue
-            Write-Warn2 'codex exec 验收超过 120 秒超时已自动中止，请手动执行："" | codex exec "回复成功"'
+# 将全部槽位 API Key 同步写入 Windows 用户级环境变量，便于外部终端直接调用
+$profilesJsonPath = Join-Path $CodexHome 'profiles.json'
+if (Test-Path $profilesJsonPath) {
+    $storeObj = Get-Content $profilesJsonPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    foreach ($p in $storeObj.profiles) {
+        if ($p.apiKey -and $p.envKey) {
+            [Environment]::SetEnvironmentVariable($p.envKey, $p.apiKey, 'User')
+            Set-Item -Path "Env:$($p.envKey)" -Value $p.apiKey
         }
-        Remove-Job -Job $job -Force -ErrorAction SilentlyContinue
-    } catch {
-        Write-Warn2 "codex exec 验收未通过，请确认 $EnvVar 有效且网络通畅: $($_.Exception.Message)"
-    } finally {
-        Remove-Item $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
     }
+    Write-Log '已将全部槽位 API Key 写入 Windows 用户级环境变量并生效'
 }
 
-# ---------- 8. 创建桌面 Codex CLI 启动工具并打开 Codex 桌面端 ----------
-Write-Log '步骤 8/8：创建桌面 CLI 启动工具并收尾'
-if (-not $NoDesktopShortcut) {
-    try {
-        $desktopDir = [Environment]::GetFolderPath('Desktop')
-        if ($desktopDir -and (Test-Path $desktopDir)) {
-            $launcherPath = Join-Path $desktopDir '启动 Codex CLI.cmd'
-            $launcherBody = @"
-@echo off
-chcp 65001 >nul
-title Codex CLI
-set "PATH=%APPDATA%\npm;%PATH%"
-cd /d "%USERPROFILE%"
-echo ========================================
-echo   Codex CLI 已就绪（按 Ctrl+C 可退出）
-echo ========================================
-call codex
-if errorlevel 1 (
-  echo.
-  echo [提示] Codex CLI 已退出，请检查上方输出。
-  pause
-)
-"@
-            [System.IO.File]::WriteAllText($launcherPath, $launcherBody, (New-Object System.Text.UTF8Encoding($false)))
-            Write-Log "已在桌面创建 Codex CLI 启动工具: $launcherPath"
-        }
-    } catch {
-        Write-Warn2 "创建桌面 Codex CLI 启动工具失败: $($_.Exception.Message)"
-    }
-}
-if (-not $NoLaunch) {
-    $app = $null
-    try { $app = Get-AppxPackage -Name '*Codex*' -ErrorAction SilentlyContinue | Select-Object -First 1 } catch { }
-    if ($app) {
-        $launched = $false
+# ---------- 5. 严格配置校验与防卡死连通验收 ----------
+Write-Log '步骤 5/6：执行 codex --strict-config doctor 与连通验收'
+if (Test-Command 'codex') {
+    try { & codex --strict-config doctor } catch { Write-Warn2 'doctor 返回非 0，请查看上方输出' }
+    if (-not $SkipExecTest) {
+        $tmpDir = Join-Path $env:TEMP ("codex-test-" + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
         try {
-            Start-Process "shell:AppsFolder\$($app.PackageFamilyName)!App" -ErrorAction Stop
-            Start-Sleep -Seconds 2
-            if (Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -match 'Codex|ChatGPT' }) {
-                $launched = $true
+            $envMap = @{}
+            if (Test-Path $profilesJsonPath) {
+                $st = Get-Content $profilesJsonPath -Raw -Encoding UTF8 | ConvertFrom-Json
+                foreach ($p in $st.profiles) {
+                    if ($p.apiKey -and $p.envKey) { $envMap[$p.envKey] = $p.apiKey }
+                }
             }
-        } catch { }
-        if ($launched) {
-            Write-Log '已启动 Codex 桌面端'
-        } else {
-            Write-Warn2 'Codex 桌面端已安装完成，但当前自动化会话未能直接拉起窗口；请从 Windows「开始菜单」搜索「Codex」或「ChatGPT」手动打开。'
+            $job = Start-Job -ScriptBlock {
+                param($WorkDir, $PathVal, $HomeVal, $Vars)
+                $env:Path = $PathVal
+                if ($HomeVal) { $env:CODEX_HOME = $HomeVal }
+                foreach ($k in $Vars.Keys) { Set-Item -Path "Env:$k" -Value $Vars[$k] }
+                '' | & codex exec --strict-config --skip-git-repo-check --ephemeral -s read-only -c approval_policy=never -C $WorkDir '请只回复两个字：成功' 2>&1
+                return $LASTEXITCODE
+            } -ArgumentList $tmpDir, $env:Path, $env:CODEX_HOME, $envMap
+
+            if (Wait-Job -Job $job -Timeout 120) {
+                $out = Receive-Job -Job $job
+                $out | ForEach-Object { if ($_ -isnot [int]) { Write-Host $_ } }
+                $code = ($out | Where-Object { $_ -is [int] } | Select-Object -Last 1)
+                if ($code -eq 0) { Write-Log 'codex exec 连通验收通过！' }
+                else { Write-Warn2 "codex exec 返回退出码 $code，请确认 API Key 有效且网络通畅" }
+            } else {
+                Stop-Job -Job $job -ErrorAction SilentlyContinue
+                Write-Warn2 'codex exec 验收超过 120 秒超时已自动中止'
+            }
+            Remove-Job -Job $job -Force -ErrorAction SilentlyContinue
+        } catch {
+            Write-Warn2 "codex exec 验收未通过: $($_.Exception.Message)"
+        } finally {
+            Remove-Item $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
 }
-Write-Log "全部完成！默认通道: $Provider ($Model)，配置文件: $ConfigPath"
+
+Write-Log '步骤 6/6：全部完成！双击桌面「启动 Codex CLI.cmd」即可直接开始使用。'
