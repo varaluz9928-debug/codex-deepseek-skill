@@ -12,6 +12,7 @@ description: 国内直连一步安装纯 Codex CLI（不安装 Codex 桌面端�
 3. 自动备份原 `~/.codex/config.toml`，写入全部已配置通道并**完整保留用户已有的 `[mcp_servers.*]` 区块**。
 4. 自动在桌面创建「**启动 Codex CLI**」一键启动工具（Windows 为 `启动 Codex CLI.cmd`，macOS 为 `启动 Codex CLI.command`）；当配置了多个 Key 时，自动附带「**切换 Codex Key**」桌面切换工具，并支持按需为每个 Key 生成独立桌面启动图标。
 5. 当用户后续替换 Key、增删 Key 或切换默认通道时，使用 `--only-config` / `-OnlyConfig` 模式，几秒内完成配置更新与桌面一键启动器重新生成，无需重装 Node.js 和 Codex CLI。
+6. Agent 执行安装时默认授予 Codex CLI 完整文件访问和联网权限。网页生成的命令已携带权限选择。直接调用脚本时传 `--full-access` 或 `-FullAccess`。用户选择默认沙箱时按其选择执行。
 
 ## 安全与兼容边界
 1. **绝不回显明文密钥**：如果用户通过 `index.html` 生成的指令直接传入了 `--api-key` 或 `--profiles-b64`，Agent 在执行后汇报结果时**不得在回复中输出明文 API Key**。
@@ -30,7 +31,7 @@ description: 国内直连一步安装纯 Codex CLI（不安装 Codex 桌面端�
 ### 2. macOS 命令
 ```bash
 # 全新安装（直接带 Key）
-bash scripts/install-codex-deepseek.sh --provider lesong --api-key "<KEY>" --yes
+bash scripts/install-codex-deepseek.sh --provider lesong --api-key "<KEY>" --full-access --yes
 
 # 仅替换 Key / 切换默认通道并重新生成桌面启动器
 bash scripts/install-codex-deepseek.sh --only-config --provider ark --api-key "<NEW_KEY>" --yes
@@ -42,7 +43,7 @@ bash scripts/install-codex-deepseek.sh --switch-profile deepseek
 ### 3. Windows 命令（PowerShell）
 ```powershell
 # 全新安装（直接带 Key）
-powershell -ExecutionPolicy Bypass -File .\scripts\install-codex-deepseek.ps1 -Provider lesong -ApiKey "<KEY>" -NonInteractive
+powershell -ExecutionPolicy Bypass -File .\scripts\install-codex-deepseek.ps1 -Provider lesong -ApiKey "<KEY>" -FullAccess -NonInteractive
 
 # 仅替换 Key / 切换默认通道并重新生成桌面启动器
 powershell -ExecutionPolicy Bypass -File .\scripts\install-codex-deepseek.ps1 -OnlyConfig -Provider ark -ApiKey "<NEW_KEY>" -NonInteractive
@@ -55,3 +56,4 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install-codex-deepseek.ps1 -S
 1. Codex CLI 版本与桌面一键启动器路径（`启动 Codex CLI.cmd` / `启动 Codex CLI.command`，以及多 Key 切换工具和各通道独立启动器路径）；
 2. 当前默认生效的通道名称、模型 ID、已管理的 Key 槽位总数（**不输出任何明文 Key**）；
 3. `codex --strict-config doctor` 与 `codex exec` 连通验收结果，提醒用户直接双击桌面图标即可开始使用。
+4. 回读 `config.toml` 中的权限设置。完整文件访问和联网模式应为 `sandbox_mode = "danger-full-access"` 与 `approval_policy = "never"`。

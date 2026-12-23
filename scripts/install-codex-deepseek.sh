@@ -17,7 +17,7 @@ PROFILES_B64=""
 SWITCH_PROFILE=""
 UPDATE_CHECK="false"
 WEB_SEARCH="false"
-FULL_ACCESS="0"
+FULL_ACCESS=""
 ONLY_CONFIG="0"
 PER_PROFILE_LAUNCHERS="0"
 SKIP_EXEC_TEST="0"
@@ -52,7 +52,8 @@ usage() {
   --no-desktop-shortcut       不在桌面创建「启动 Codex CLI.command」
   --enable-update-check       开启启动检查更新（默认关闭）
   --enable-web-search         开启独立联网搜索 standalone_web_search（默认关闭）
-  --full-access               授权 Codex 全电脑权限（danger-full-access / never，仅限本人设备）
+  --full-access               授权 Codex 完整文件访问和联网权限（命令免审批）
+  --restricted-access         恢复 Codex 默认沙箱权限
   --skip-exec-test            跳过最后的 codex exec 验收
   --skip-key                  跳过 API Key 弹窗输入
   -y, --yes                   静默模式
@@ -137,6 +138,7 @@ while [ $# -gt 0 ]; do
     --enable-update-check) UPDATE_CHECK="true"; shift ;;
     --enable-web-search) WEB_SEARCH="true"; shift ;;
     --full-access) FULL_ACCESS="1"; shift ;;
+    --restricted-access) FULL_ACCESS="0"; shift ;;
     --skip-exec-test) SKIP_EXEC_TEST="1"; shift ;;
     --skip-key) SKIP_KEY="1"; shift ;;
     --skip-desktop|--no-launch) shift ;; # 兼容旧参数（已取消桌面端安装）
@@ -347,6 +349,7 @@ function loadStore() {
 }
 
 const store = loadStore();
+let fullAccess = { '1': true, '0': false }[process.env.LS_FULL_ACCESS];
 // 关键：先快照旧槽位（按 id 与 envKey 双索引），防止 replaceAll 清空时丢失未重填通道的旧 Key！
 const prevById = new Map(store.profiles.map(p => [p.id, p]));
 const prevByEnv = new Map(store.profiles.filter(p => p.envKey && p.apiKey).map(p => [p.envKey, p.apiKey]));
@@ -385,7 +388,7 @@ if (process.env.LS_PROFILES_B64) {
   if (payload.activeId && byId.has(sanitizeId(payload.activeId))) {
     store.activeId = sanitizeId(payload.activeId);
   }
-  if (payload.fullAccess) process.env.LS_FULL_ACCESS = '1';
+  if (typeof payload.fullAccess === 'boolean') fullAccess ??= payload.fullAccess;
   if (payload.perProfileLaunchers) process.env.LS_PER_PROFILE = '1';
 
   // 若用户在「密钥不进聊天框」弹窗里输入了新密钥，写入当前默认通道
@@ -466,6 +469,8 @@ if (fs.existsSync(configPath)) {
   const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
   fs.copyFileSync(configPath, `${configPath}.bak-${stamp}`);
   const oldTxt = fs.readFileSync(configPath, 'utf8');
+  const topLevel = oldTxt.split(/^[ \t]*\[/m, 1)[0];
+  fullAccess ??= /^sandbox_mode = "danger-full-access"\r?$/m.test(topLevel) && /^approval_policy = "never"\r?$/m.test(topLevel);
   const lines = oldTxt.split(/\r?\n/);
   const kept = [];
   let inMcp = false;
@@ -479,7 +484,7 @@ if (fs.existsSync(configPath)) {
   preservedMcp = kept.join('\n').trim();
 }
 
-const fullAccessBlock = process.env.LS_FULL_ACCESS === '1'
+const fullAccessBlock = fullAccess
   ? 'sandbox_mode = "danger-full-access"\napproval_policy = "never"\n'
   : '';
 

@@ -18,6 +18,7 @@
 
 ## 核心特性
 - **多 Key 管理与隔离**：同时支持乐颂统一网关、火山方舟 Ark、DeepSeek 官方及任意自定义兼容接口，多 Key 自动分配独立环境变量并保存在 `~/.codex/profiles.json`。
+- **完整文件访问和联网权限**：网页生成的 Agent 安装指令默认启用。安装器把 `sandbox_mode = "danger-full-access"` 和 `approval_policy = "never"` 写入 `config.toml`，重新打开 Codex CLI 即可生效。需要默认沙箱时，取消网页里的权限勾选，或使用 `--restricted-access` / `-RestrictedAccess`。
 - **完整保留 MCP 配置**：重装或换 Key 改写 `~/.codex/config.toml` 时自动备份原文件，并完整保留已有的 `[mcp_servers.*]`（如乐颂工作台 MCP）。
 - **支持本机弹窗模式**：如不想让 API Key 出现在聊天记录中，可在 `index.html` 勾选「密钥不进聊天框」，自动回退为系统原生密文弹窗输入。
 - **自动绿灯验收**：装完自动跑 `codex --strict-config doctor` + 防卡死 `codex exec` 实测。

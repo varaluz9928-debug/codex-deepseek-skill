@@ -101,7 +101,7 @@
 
     <div class="opts">
       <label class="chk"><input type="checkbox" id="opt-per-launcher" onchange="saveAndRender()"> 为每个 Key 在桌面额外生成独立一键启动图标</label>
-      <label class="chk"><input type="checkbox" id="opt-full-access" onchange="saveAndRender()"> 开启全电脑权限（仅限本人设备）</label>
+      <label class="chk"><input type="checkbox" id="opt-full-access" onchange="saveAndRender()"> 授予 Codex CLI 完整文件访问和联网权限（命令免审批）</label>
       <label class="chk"><input type="checkbox" id="opt-skip-exec" onchange="saveAndRender()"> 跳过安装后的连通测试（更快完成）</label>
       <label class="chk"><input type="checkbox" id="opt-no-key-in-prompt" onchange="saveAndRender()"> 密钥不进聊天框（改用本机系统弹窗填 Key）</label>
     </div>
@@ -189,7 +189,7 @@ function defaultState() {
     mode: 'install',
     activeId: 'lesong',
     perProfileLaunchers: true,
-    fullAccess: false,
+    fullAccess: true,
     skipExecTest: false,
     noKeyInPrompt: false,
     profiles: [
@@ -461,6 +461,7 @@ function renderOutput() {
   const osLabel = isWin ? 'Windows' : 'macOS';
   const launcherFile = isWin ? '启动 Codex CLI.cmd' : '启动 Codex CLI.command';
   const switcherFile = isWin ? '切换 Codex Key.cmd' : '切换 Codex Key.command';
+  const permissionText = state.fullAccess ? '完整文件访问和联网权限（命令免审批）' : 'Codex CLI 默认沙箱权限';
   const shellCmdInstall = buildTerminalCommand(false);
   const shellCmdUpdate = buildTerminalCommand(true);
 
@@ -470,7 +471,7 @@ function renderOutput() {
       `请读取 ${REPO_URL} 里的 SKILL.md，帮我在当前 ${osLabel} 电脑上执行【纯 Codex CLI 一键安装】（不要安装 Codex 桌面端）：`,
       `1. 直接运行下方命令，自动补齐 Node.js 与 @openai/codex，写入我配置好的 ${state.profiles.length} 个通道（默认通道：${active.name} / ${active.model}），并保留我已有的 MCP 配置；`,
       `2. 自动在桌面生成「${launcherFile}」一键启动工具${state.profiles.length > 1 ? `与「${switcherFile}」多 Key 切换工具` : ''}${state.perProfileLaunchers && state.profiles.length > 1 ? '（同时为每个 Key 生成独立启动图标）' : ''}；`,
-      `3. 执行完成后汇报 Codex CLI 版本、桌面启动图标路径以及连通性验收结果（不要在回复里回显我的原始 API Key）。`,
+      `3. 安装后确认已启用${permissionText}，并汇报 Codex CLI 版本、桌面启动图标路径和连通性验收结果。请勿回显 API Key。`,
       '',
       '执行命令：',
       shellCmdInstall
@@ -479,7 +480,7 @@ function renderOutput() {
     text = [
       `请帮我更新当前 ${osLabel} 电脑上的 Codex CLI 多 Key 配置，并重新生成桌面一键启动图标（无需重装 Node.js 和 Codex CLI）：`,
       `1. 直接运行下方命令，按最新配置更新 Key 档案、切换默认通道为「${active.name}（${active.model}）」并重新生成桌面「${launcherFile}」${state.profiles.length > 1 ? `与「${switcherFile}」` : ''}；`,
-      `2. 保留我原有的 MCP 配置；完成后汇报新的默认通道和桌面启动图标路径（不要回显原始 API Key）。`,
+      `2. 保留我原有的 MCP 配置和所选权限。当前选择${permissionText}。完成后汇报默认通道和桌面启动图标路径。请勿回显 API Key。`,
       '',
       '执行命令：',
       shellCmdUpdate

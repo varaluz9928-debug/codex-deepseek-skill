@@ -25,7 +25,8 @@ param(
     [switch]$NoLaunch,
     [switch]$NonInteractive,
     [switch]$Yes,
-    [switch]$Help
+    [switch]$Help,
+    [switch]$RestrictedAccess
 )
 
 $ErrorActionPreference = 'Stop'
@@ -54,7 +55,8 @@ if ($Help) {
   -OnlyConfig                 仅更新 Key / 切换通道并重新生成桌面启动器（跳过 Node/Codex 安装）
   -PerProfileLaunchers        为每个已保存的 Key 在桌面生成独立的一键启动图标
   -NoDesktopShortcut          不在桌面创建「启动 Codex CLI.cmd」
-  -FullAccess                 开启全电脑权限（danger-full-access / never，仅限本人设备）
+  -FullAccess                 授权 Codex 完整文件访问和联网权限（命令免审批）
+  -RestrictedAccess           恢复 Codex 默认沙箱权限
   -SkipExecTest               跳过 codex exec 验收
   -SkipKey                    跳过 API Key 弹窗
   -NonInteractive             非交互模式
@@ -201,7 +203,7 @@ function Show-KeyDialog([string]$DefaultProvider, [bool]$DefaultFullAccess) {
     $form.Controls.Add($txtKey)
 
     $chkFull = New-Object System.Windows.Forms.CheckBox
-    $chkFull.Text = '开启全电脑权限（danger-full-access / never，仅限本人设备）'
+    $chkFull.Text = '授予 Codex CLI 完整文件访问和联网权限（命令免审批）'
     $chkFull.Location = New-Object System.Drawing.Point(20, 144)
     $chkFull.Size = New-Object System.Drawing.Size(420, 24)
     $chkFull.Checked = $DefaultFullAccess
@@ -295,6 +297,7 @@ $CodexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USER
 New-Item -ItemType Directory -Path $CodexHome -Force | Out-Null
 
 $PromptKeyOverride = ''
+$AccessMode = if ($RestrictedAccess) { '0' } elseif ($PSBoundParameters.ContainsKey('FullAccess')) { [string][int][bool]$FullAccess } else { '' }
 if (-not $SkipKey -and -not $SwitchProfile -and -not $ApiKey -and -not $NonInteractive) {
     if ($ProfilesB64) {
         try {
@@ -312,9 +315,9 @@ if (-not $SkipKey -and -not $SwitchProfile -and -not $ApiKey -and -not $NonInter
         }
     } else {
         try {
-            $dlg = Show-KeyDialog -DefaultProvider $Provider -DefaultFullAccess ([bool]$FullAccess)
+            $dlg = Show-KeyDialog -DefaultProvider $Provider -DefaultFullAccess ($AccessMode -eq '1')
             if (-not $Provider) { $Provider = $dlg.Provider }
-            if ($dlg.FullAccess) { $FullAccess = $true }
+            if ($dlg.FullAccess -or $AccessMode -eq '1') { $AccessMode = [string][int][bool]$dlg.FullAccess }
             $ApiKey = $dlg.Key
         } catch {
             Write-Warn2 "无法弹出图形窗口（$($_.Exception.Message)），沿用命令行参数"
@@ -338,7 +341,7 @@ $env:LS_PROFILES_B64 = $ProfilesB64
 $env:LS_SWITCH_PROFILE = $SwitchProfile
 $env:LS_UPDATE_CHECK = if ($EnableUpdateCheck) { 'true' } else { 'false' }
 $env:LS_WEB_SEARCH = if ($EnableStandaloneWebSearch) { 'true' } else { 'false' }
-$env:LS_FULL_ACCESS = if ($FullAccess) { '1' } else { '0' }
+$env:LS_FULL_ACCESS = $AccessMode
 $env:LS_NO_DESKTOP = if ($NoDesktopShortcut) { '1' } else { '0' }
 $env:LS_PER_PROFILE = if ($PerProfileLaunchers) { '1' } else { '0' }
 
@@ -396,6 +399,7 @@ function loadStore() {
 }
 
 const store = loadStore();
+let fullAccess = { '1': true, '0': false }[process.env.LS_FULL_ACCESS];
 // 关键：先快照旧槽位（按 id 与 envKey 双索引），防止 replaceAll 清空时丢失未重填通道的旧 Key！
 const prevById = new Map(store.profiles.map(p => [p.id, p]));
 const prevByEnv = new Map(store.profiles.filter(p => p.envKey && p.apiKey).map(p => [p.envKey, p.apiKey]));
@@ -425,7 +429,7 @@ if (process.env.LS_PROFILES_B64) {
     });
   }
   if (payload.activeId && byId.has(sanitizeId(payload.activeId))) store.activeId = sanitizeId(payload.activeId);
-  if (payload.fullAccess) process.env.LS_FULL_ACCESS = '1';
+  if (typeof payload.fullAccess === 'boolean') fullAccess ??= payload.fullAccess;
   if (payload.perProfileLaunchers) process.env.LS_PER_PROFILE = '1';
 
   const promptKey = (process.env.LS_PROMPT_KEY || '').trim();
@@ -487,7 +491,10 @@ let preservedMcp = '';
 if (fs.existsSync(configPath)) {
   const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
   fs.copyFileSync(configPath, `${configPath}.bak-${stamp}`);
-  const lines = fs.readFileSync(configPath, 'utf8').split(/\r?\n/);
+  const oldTxt = fs.readFileSync(configPath, 'utf8');
+  const topLevel = oldTxt.split(/^[ \t]*\[/m, 1)[0];
+  fullAccess ??= /^sandbox_mode = "danger-full-access"\r?$/m.test(topLevel) && /^approval_policy = "never"\r?$/m.test(topLevel);
+  const lines = oldTxt.split(/\r?\n/);
   const kept = [];
   let inMcp = false;
   for (const ln of lines) {
@@ -498,7 +505,7 @@ if (fs.existsSync(configPath)) {
   preservedMcp = kept.join('\n').trim();
 }
 
-const fullAccessBlock = process.env.LS_FULL_ACCESS === '1'
+const fullAccessBlock = fullAccess
   ? 'sandbox_mode = "danger-full-access"\napproval_policy = "never"\n'
   : '';
 const providerBlocks = profiles.map(p => {
