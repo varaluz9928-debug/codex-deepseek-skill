@@ -69,7 +69,15 @@ can_gui() { [ "$(uname -s)" = "Darwin" ] && have osascript && [ -z "${SSH_CONNEC
 prompt_secret_key() {
   local label="$1" env_name="$2" entered=""
   if can_gui; then
-    entered="$(osascript -e "text returned of (display dialog \"请粘贴你的 ${label} API Key（${env_name}）：\n\n• 密文隐藏输入，仅保存在本机 ~/.codex/env.sh（权限 600）\n• 留空或点跳过将保留已有密钥\" default answer \"\" with hidden answer with title \"Codex CLI API Key 配置\" buttons {\"跳过\", \"保存并继续\"} default button \"保存并继续\")" 2>/dev/null || true)"
+    entered="$(osascript - "$label" "$env_name" <<'APPLESCRIPT' 2>/dev/null || true
+on run argv
+  set lbl to item 1 of argv
+  set envName to item 2 of argv
+  set promptText to "请粘贴你的 " & lbl & " API Key（" & envName & "）：" & linefeed & linefeed & "• 密文隐藏输入，仅保存在本机 ~/.codex/env.sh（权限 600）" & linefeed & "• 留空或点跳过将保留已有密钥"
+  text returned of (display dialog promptText default answer "" with hidden answer with title "Codex CLI API Key 配置" buttons {"跳过", "保存并继续"} default button "保存并继续")
+end run
+APPLESCRIPT
+)"
   elif [ -r /dev/tty ] && ( : < /dev/tty ) 2>/dev/null; then
     printf '%s' "请输入 ${label} (${env_name}) API Key（隐藏输入，直接回车保留原密钥）: " > /dev/tty
     read -r -s entered < /dev/tty || entered=""
