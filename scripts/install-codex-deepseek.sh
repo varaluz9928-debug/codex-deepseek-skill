@@ -66,6 +66,18 @@ die()  { printf '%s\n' "[codex-setup][错误] $*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
 can_gui() { [ "$(uname -s)" = "Darwin" ] && have osascript && [ -z "${SSH_CONNECTION:-}" ]; }
 
+prompt_secret_key() {
+  local label="$1" env_name="$2" entered=""
+  if can_gui; then
+    entered="$(osascript -e "text returned of (display dialog \"请粘贴你的 ${label} API Key（${env_name}）：\n\n• 密文隐藏输入，仅保存在本机 ~/.codex/env.sh（权限 600）\n• 留空或点跳过将保留已有密钥\" default answer \"\" with hidden answer with title \"Codex CLI API Key 配置\" buttons {\"跳过\", \"保存并继续\"} default button \"保存并继续\")" 2>/dev/null || true)"
+  elif [ -r /dev/tty ] && ( : < /dev/tty ) 2>/dev/null; then
+    printf '%s' "请输入 ${label} (${env_name}) API Key（隐藏输入，直接回车保留原密钥）: " > /dev/tty
+    read -r -s entered < /dev/tty || entered=""
+    printf '\n' > /dev/tty
+  fi
+  printf '%s' "$entered"
+}
+
 get_remote_size() {
   curl -fsSIL --max-time 20 "$1" 2>/dev/null | tr -d '\r' | awk 'tolower($1)=="content-length:" {val=$2} END {print val+0}'
 }
@@ -207,34 +219,52 @@ else
   have node || die "未检测到 node，请先去掉 --only-config 执行完整安装"
 fi
 
-# ---------- 4. 合并多 Key 档案、写入无密钥 config.toml 与 chmod 600 env.sh ----------
+# ---------- 4. 合并多 Key 档案、必要时弹窗采集 Key、写入 config.toml 与 env.sh ----------
 log "步骤 4/6：更新多 Key 档案、config.toml 与本机密钥文件"
 mkdir -p "$CODEX_HOME_DIR"
 
-# 若未传 PROFILES_B64、未传 SWITCH_PROFILE、未传 API_KEY_ARG 且未禁弹窗，则走本机弹窗填 Key
-if [ -z "$PROFILES_B64" ] && [ -z "$SWITCH_PROFILE" ] && [ -z "$API_KEY_ARG" ] && [ "$SKIP_KEY" = "0" ]; then
-  if [ -z "$PROVIDER" ]; then
-    if [ "$ASSUME_YES" = "0" ] && can_gui; then
-      picked="$(osascript -e 'choose from list {"乐颂统一通道（LESONG_API_KEY）", "火山方舟 Ark（ARK_API_KEY）", "DeepSeek 官方（DEEPSEEK_API_KEY）"} with title "Codex CLI 配置" with prompt "请选择默认模型通道（后续可随时切换）：" default items {"火山方舟 Ark（ARK_API_KEY）"}' 2>/dev/null || true)"
-      case "$picked" in
-        *乐颂*) PROVIDER="lesong" ;;
-        *DeepSeek*) PROVIDER="deepseek" ;;
-        *) PROVIDER="ark" ;;
-      esac
-    else
-      PROVIDER="ark"
+# 若勾选了「密钥不进聊天框」（promptForMissingKey=true），或未传 PROFILES_B64/API_KEY_ARG，则走本机密文弹窗采集默认通道 Key
+PROMPT_KEY_OVERRIDE=""
+if [ "$SKIP_KEY" = "0" ] && [ -z "$SWITCH_PROFILE" ] && [ -z "$API_KEY_ARG" ]; then
+  if [ -n "$PROFILES_B64" ]; then
+    PROMPT_META="$(LS_PROFILES_B64="$PROFILES_B64" node -e '
+      try {
+        const p = JSON.parse(Buffer.from(process.env.LS_PROFILES_B64, "base64").toString("utf8"));
+        if (p && p.promptForMissingKey) {
+          const list = Array.isArray(p.profiles) ? p.profiles : [];
+          const act = list.find(x => x.id === p.activeId) || list[0] || {};
+          console.log(JSON.stringify({ need: true, name: act.name || act.id || "Codex", envKey: act.envKey || "API_KEY" }));
+        }
+      } catch {}
+    ' 2>/dev/null || true)"
+    if [ -n "$PROMPT_META" ]; then
+      P_NAME="$(printf '%s' "$PROMPT_META" | node -e 'const d=JSON.parse(require("fs").readFileSync(0,"utf8")); console.log(d.name||"Codex");')"
+      P_ENV="$(printf '%s' "$PROMPT_META" | node -e 'const d=JSON.parse(require("fs").readFileSync(0,"utf8")); console.log(d.envKey||"API_KEY");')"
+      if [ "$ASSUME_YES" = "0" ]; then
+        log "已启用「密钥不进聊天框」模式，正在弹出本机密文输入框填写默认通道「${P_NAME}」的密钥..."
+        PROMPT_KEY_OVERRIDE="$(prompt_secret_key "$P_NAME" "$P_ENV")"
+      fi
     fi
-  fi
-  if can_gui; then
-    API_KEY_ARG="$(osascript -e "text returned of (display dialog \"请粘贴你的 ${PROVIDER} API Key：\n\n• 密文隐藏输入，仅保存在本机 ~/.codex/env.sh（权限 600）\" default answer \"\" with hidden answer with title \"Codex CLI API Key 配置\" buttons {\"跳过\", \"保存并继续\"} default button \"保存并继续\")" 2>/dev/null || true)"
-  elif [ -r /dev/tty ] && ( : < /dev/tty ) 2>/dev/null; then
-    printf '%s' "请输入 ${PROVIDER} API Key（隐藏输入，直接回车跳过）: " > /dev/tty
-    read -r -s API_KEY_ARG < /dev/tty || API_KEY_ARG=""
-    printf '\n' > /dev/tty
+  else
+    if [ -z "$PROVIDER" ]; then
+      if [ "$ASSUME_YES" = "0" ] && can_gui; then
+        picked="$(osascript -e 'choose from list {"乐颂统一通道（LESONG_API_KEY）", "火山方舟 Ark（ARK_API_KEY）", "DeepSeek 官方（DEEPSEEK_API_KEY）"} with title "Codex CLI 配置" with prompt "请选择默认模型通道（后续可随时切换）：" default items {"火山方舟 Ark（ARK_API_KEY）"}' 2>/dev/null || true)"
+        case "$picked" in
+          *乐颂*) PROVIDER="lesong" ;;
+          *DeepSeek*) PROVIDER="deepseek" ;;
+          *) PROVIDER="ark" ;;
+        esac
+      else
+        PROVIDER="ark"
+      fi
+    fi
+    if [ "$ASSUME_YES" = "0" ]; then
+      API_KEY_ARG="$(prompt_secret_key "$PROVIDER" "${ENV_VAR:-API_KEY}")"
+    fi
   fi
 fi
 
-# 使用本机 Node 原子化合并 profiles.json、生成 config.toml、env.sh 并输出桌面启动器
+# 使用本机 Node 原子化合并 profiles.json（始终保留未重填槽位的旧 Key）、生成 config.toml、env.sh 并输出桌面启动器
 export LS_CODEX_HOME="$CODEX_HOME_DIR"
 export LS_PROVIDER="$PROVIDER"
 export LS_MODEL="$MODEL"
@@ -242,6 +272,7 @@ export LS_BASE_URL="$BASE_URL"
 export LS_WIRE_API="$WIRE_API"
 export LS_ENV_VAR="$ENV_VAR"
 export LS_API_KEY="$API_KEY_ARG"
+export LS_PROMPT_KEY="$PROMPT_KEY_OVERRIDE"
 export LS_PROFILE_ID="$PROFILE_ID"
 export LS_PROFILE_NAME="$PROFILE_NAME"
 export LS_PROFILES_B64="$PROFILES_B64"
@@ -308,6 +339,9 @@ function loadStore() {
 }
 
 const store = loadStore();
+// 关键：先快照旧槽位（按 id 与 envKey 双索引），防止 replaceAll 清空时丢失未重填通道的旧 Key！
+const prevById = new Map(store.profiles.map(p => [p.id, p]));
+const prevByEnv = new Map(store.profiles.filter(p => p.envKey && p.apiKey).map(p => [p.envKey, p.apiKey]));
 const byId = new Map(store.profiles.map(p => [p.id, p]));
 
 // 1. 解析多 Key Base64 包（来自 index.html）
@@ -325,9 +359,10 @@ if (process.env.LS_PROFILES_B64) {
     const baseType = sanitizeId(item.provider || item.id, 'custom');
     const preset = PRESETS[baseType] || {};
     const id = sanitizeId(item.id || item.provider, 'custom');
-    const prev = byId.get(id) || {};
+    const prev = prevById.get(id) || {};
     const envKey = sanitizeEnvKey(item.envKey || prev.envKey || preset.envKey, id);
-    const apiKey = (item.apiKey !== undefined && String(item.apiKey).trim()) ? String(item.apiKey).trim() : (prev.apiKey || '');
+    const incomingKey = (item.apiKey !== undefined && String(item.apiKey).trim()) ? String(item.apiKey).trim() : '';
+    const apiKey = incomingKey || prev.apiKey || prevByEnv.get(envKey) || process.env[envKey] || '';
     byId.set(id, {
       id,
       name: String(item.name || prev.name || preset.name || id).trim(),
@@ -344,6 +379,15 @@ if (process.env.LS_PROFILES_B64) {
   }
   if (payload.fullAccess) process.env.LS_FULL_ACCESS = '1';
   if (payload.perProfileLaunchers) process.env.LS_PER_PROFILE = '1';
+
+  // 若用户在「密钥不进聊天框」弹窗里输入了新密钥，写入当前默认通道
+  const promptKey = (process.env.LS_PROMPT_KEY || '').trim();
+  if (promptKey) {
+    const targetId = (store.activeId && byId.has(store.activeId)) ? store.activeId : [...byId.keys()][0];
+    if (targetId && byId.has(targetId)) {
+      byId.get(targetId).apiKey = promptKey;
+    }
+  }
 } else if (process.env.LS_SWITCH_PROFILE) {
   const target = sanitizeId(process.env.LS_SWITCH_PROFILE);
   if (!byId.has(target)) {
@@ -355,11 +399,11 @@ if (process.env.LS_PROFILES_B64) {
   const prov = sanitizeId(process.env.LS_PROVIDER || store.activeId || 'ark', 'ark');
   const preset = PRESETS[prov] || {};
   const id = sanitizeId(process.env.LS_PROFILE_ID || prov, prov);
-  const prev = byId.get(id) || {};
+  const prev = prevById.get(id) || {};
   const envKey = sanitizeEnvKey(process.env.LS_ENV_VAR || prev.envKey || preset.envKey, id);
   const apiKey = (process.env.LS_API_KEY && process.env.LS_API_KEY.trim())
     ? process.env.LS_API_KEY.trim()
-    : (prev.apiKey || process.env[envKey] || '');
+    : (prev.apiKey || prevByEnv.get(envKey) || process.env[envKey] || '');
   byId.set(id, {
     id,
     name: String(process.env.LS_PROFILE_NAME || prev.name || preset.name || id).trim(),
@@ -373,7 +417,6 @@ if (process.env.LS_PROFILES_B64) {
   store.activeId = id;
 }
 
-// 确保内置 ark 与 deepseek 槽位至少在 config.toml 有定义（若未存在且用户无自定义同名）
 const profiles = [...byId.values()];
 if (!profiles.length) {
   console.error('[codex-setup][错误] 至少需要一个有效的 Key 通道配置');

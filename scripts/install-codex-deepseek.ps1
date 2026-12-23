@@ -110,6 +110,54 @@ function Invoke-ResumableDownload([string]$Url, [string]$OutFile, [int64]$Expect
     }
 }
 
+function Show-SingleKeyDialog([string]$ChannelName, [string]$EnvVarName) {
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
+    [System.Windows.Forms.Application]::EnableVisualStyles()
+
+    $form = New-Object System.Windows.Forms.Form
+    $form.Text = "Codex CLI API Key 配置 · $ChannelName"
+    $form.Size = New-Object System.Drawing.Size(470, 210)
+    $form.StartPosition = 'CenterScreen'
+    $form.FormBorderStyle = 'FixedDialog'
+    $form.MaximizeBox = $false
+    $form.MinimizeBox = $false
+    $form.TopMost = $true
+
+    $lbl = New-Object System.Windows.Forms.Label
+    $lbl.Text = "请粘贴「$ChannelName」的 API Key（$EnvVarName）：`r`n密文隐藏输入，留空或点跳过将保留已有密钥。"
+    $lbl.Location = New-Object System.Drawing.Point(20, 18)
+    $lbl.Size = New-Object System.Drawing.Size(420, 38)
+    $form.Controls.Add($lbl)
+
+    $txtKey = New-Object System.Windows.Forms.TextBox
+    $txtKey.Location = New-Object System.Drawing.Point(20, 66)
+    $txtKey.Size = New-Object System.Drawing.Size(420, 26)
+    $txtKey.UseSystemPasswordChar = $true
+    $form.Controls.Add($txtKey)
+
+    $btnOk = New-Object System.Windows.Forms.Button
+    $btnOk.Text = '保存并继续'
+    $btnOk.Location = New-Object System.Drawing.Point(240, 118)
+    $btnOk.Size = New-Object System.Drawing.Size(110, 32)
+    $btnOk.DialogResult = [System.Windows.Forms.DialogResult]::OK
+    $form.AcceptButton = $btnOk
+    $form.Controls.Add($btnOk)
+
+    $btnSkip = New-Object System.Windows.Forms.Button
+    $btnSkip.Text = '跳过'
+    $btnSkip.Location = New-Object System.Drawing.Point(360, 118)
+    $btnSkip.Size = New-Object System.Drawing.Size(80, 32)
+    $btnSkip.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+    $form.CancelButton = $btnSkip
+    $form.Controls.Add($btnSkip)
+
+    $res = $form.ShowDialog()
+    $val = if ($res -eq [System.Windows.Forms.DialogResult]::OK) { $txtKey.Text.Trim() } else { '' }
+    $form.Dispose()
+    return $val
+}
+
 function Show-KeyDialog([string]$DefaultProvider, [bool]$DefaultFullAccess) {
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
@@ -141,7 +189,7 @@ function Show-KeyDialog([string]$DefaultProvider, [bool]$DefaultFullAccess) {
     $form.Controls.Add($cmb)
 
     $lblKey = New-Object System.Windows.Forms.Label
-    $lblKey.Text = '2. 粘贴你的 API Key（密文隐藏，仅存本机）：'
+    $lblKey.Text = '2. 粘贴你的 API Key（密文隐藏，仅存本机；留空保留原密钥）：'
     $lblKey.Location = New-Object System.Drawing.Point(20, 82)
     $lblKey.Size = New-Object System.Drawing.Size(420, 20)
     $form.Controls.Add($lblKey)
@@ -241,19 +289,36 @@ if (-not $OnlyConfig) {
     if (-not (Test-Command 'node')) { Stop-WithError '未检测到 node，请先去掉 -OnlyConfig 执行完整安装' }
 }
 
-# ---------- 4. 合并多 Key 档案、写入 config.toml、环境变量与桌面启动器 ----------
+# ---------- 4. 合并多 Key 档案、必要时弹窗采集 Key、写入 config.toml、环境变量与桌面启动器 ----------
 Write-Log '步骤 4/6：更新多 Key 档案、config.toml 与桌面一键启动器'
 $CodexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $env:USERPROFILE '.codex' }
 New-Item -ItemType Directory -Path $CodexHome -Force | Out-Null
 
-if (-not $ProfilesB64 -and -not $SwitchProfile -and -not $ApiKey -and -not $SkipKey -and -not $NonInteractive) {
-    try {
-        $dlg = Show-KeyDialog -DefaultProvider $Provider -DefaultFullAccess ([bool]$FullAccess)
-        if (-not $Provider) { $Provider = $dlg.Provider }
-        if ($dlg.FullAccess) { $FullAccess = $true }
-        $ApiKey = $dlg.Key
-    } catch {
-        Write-Warn2 "无法弹出图形窗口（$($_.Exception.Message)），沿用命令行参数"
+$PromptKeyOverride = ''
+if (-not $SkipKey -and -not $SwitchProfile -and -not $ApiKey -and -not $NonInteractive) {
+    if ($ProfilesB64) {
+        try {
+            $decoded = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($ProfilesB64)) | ConvertFrom-Json
+            if ($decoded.promptForMissingKey) {
+                $act = $decoded.profiles | Where-Object { $_.id -eq $decoded.activeId } | Select-Object -First 1
+                if (-not $act) { $act = $decoded.profiles | Select-Object -First 1 }
+                $cName = if ($act -and $act.name) { $act.name } else { '默认通道' }
+                $cEnv = if ($act -and $act.envKey) { $act.envKey } else { 'API_KEY' }
+                Write-Log "已启用「密钥不进聊天框」模式，正在弹出本机密文输入框填写「$cName」的密钥..."
+                $PromptKeyOverride = Show-SingleKeyDialog -ChannelName $cName -EnvVarName $cEnv
+            }
+        } catch {
+            Write-Warn2 "无法弹出密文输入框（$($_.Exception.Message)），将保留已有密钥"
+        }
+    } else {
+        try {
+            $dlg = Show-KeyDialog -DefaultProvider $Provider -DefaultFullAccess ([bool]$FullAccess)
+            if (-not $Provider) { $Provider = $dlg.Provider }
+            if ($dlg.FullAccess) { $FullAccess = $true }
+            $ApiKey = $dlg.Key
+        } catch {
+            Write-Warn2 "无法弹出图形窗口（$($_.Exception.Message)），沿用命令行参数"
+        }
     }
 }
 
@@ -266,6 +331,7 @@ $env:LS_BASE_URL = $BaseUrl
 $env:LS_WIRE_API = $WireApi
 $env:LS_ENV_VAR = $EnvKey
 $env:LS_API_KEY = $ApiKey
+$env:LS_PROMPT_KEY = $PromptKeyOverride
 $env:LS_PROFILE_ID = $ProfileId
 $env:LS_PROFILE_NAME = $ProfileName
 $env:LS_PROFILES_B64 = $ProfilesB64
@@ -330,6 +396,9 @@ function loadStore() {
 }
 
 const store = loadStore();
+// 关键：先快照旧槽位（按 id 与 envKey 双索引），防止 replaceAll 清空时丢失未重填通道的旧 Key！
+const prevById = new Map(store.profiles.map(p => [p.id, p]));
+const prevByEnv = new Map(store.profiles.filter(p => p.envKey && p.apiKey).map(p => [p.envKey, p.apiKey]));
 const byId = new Map(store.profiles.map(p => [p.id, p]));
 
 if (process.env.LS_PROFILES_B64) {
@@ -340,9 +409,10 @@ if (process.env.LS_PROFILES_B64) {
     const baseType = sanitizeId(item.provider || item.id, 'custom');
     const preset = PRESETS[baseType] || {};
     const id = sanitizeId(item.id || item.provider, 'custom');
-    const prev = byId.get(id) || {};
+    const prev = prevById.get(id) || {};
     const envKey = sanitizeEnvKey(item.envKey || prev.envKey || preset.envKey, id);
-    const apiKey = (item.apiKey !== undefined && String(item.apiKey).trim()) ? String(item.apiKey).trim() : (prev.apiKey || '');
+    const incomingKey = (item.apiKey !== undefined && String(item.apiKey).trim()) ? String(item.apiKey).trim() : '';
+    const apiKey = incomingKey || prev.apiKey || prevByEnv.get(envKey) || process.env[envKey] || '';
     byId.set(id, {
       id,
       name: String(item.name || prev.name || preset.name || id).trim(),
@@ -357,6 +427,14 @@ if (process.env.LS_PROFILES_B64) {
   if (payload.activeId && byId.has(sanitizeId(payload.activeId))) store.activeId = sanitizeId(payload.activeId);
   if (payload.fullAccess) process.env.LS_FULL_ACCESS = '1';
   if (payload.perProfileLaunchers) process.env.LS_PER_PROFILE = '1';
+
+  const promptKey = (process.env.LS_PROMPT_KEY || '').trim();
+  if (promptKey) {
+    const targetId = (store.activeId && byId.has(store.activeId)) ? store.activeId : [...byId.keys()][0];
+    if (targetId && byId.has(targetId)) {
+      byId.get(targetId).apiKey = promptKey;
+    }
+  }
 } else if (process.env.LS_SWITCH_PROFILE) {
   const target = sanitizeId(process.env.LS_SWITCH_PROFILE);
   if (!byId.has(target)) {
@@ -368,11 +446,11 @@ if (process.env.LS_PROFILES_B64) {
   const prov = sanitizeId(process.env.LS_PROVIDER || store.activeId || 'ark', 'ark');
   const preset = PRESETS[prov] || {};
   const id = sanitizeId(process.env.LS_PROFILE_ID || prov, prov);
-  const prev = byId.get(id) || {};
+  const prev = prevById.get(id) || {};
   const envKey = sanitizeEnvKey(process.env.LS_ENV_VAR || prev.envKey || preset.envKey, id);
   const apiKey = (process.env.LS_API_KEY && process.env.LS_API_KEY.trim())
     ? process.env.LS_API_KEY.trim()
-    : (prev.apiKey || process.env[envKey] || '');
+    : (prev.apiKey || prevByEnv.get(envKey) || process.env[envKey] || '');
   byId.set(id, {
     id,
     name: String(process.env.LS_PROFILE_NAME || prev.name || preset.name || id).trim(),

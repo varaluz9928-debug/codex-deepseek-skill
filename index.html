@@ -410,6 +410,7 @@ function buildPayload() {
     activeId: sanitizeId(state.activeId, cleanProfiles[0]?.id || 'ark'),
     fullAccess: state.fullAccess,
     perProfileLaunchers: state.perProfileLaunchers,
+    promptForMissingKey: state.noKeyInPrompt,
     profiles: cleanProfiles
   };
 }
